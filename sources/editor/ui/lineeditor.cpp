@@ -17,12 +17,12 @@
 */
 #include "lineeditor.h"
 
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../../qeticons.h"
-#include "../elementitemeditor.h"
-#include "../elementscene.h"
-#include "../graphicspart/partline.h"
-#include "../styleeditor.h"
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <qeticons.h>
+#include <editor/elementitemeditor.h>
+#include <editor/elementscene.h>
+#include <editor/graphicspart/partline.h>
+#include <editor/styleeditor.h>
 #include "ui_lineeditor.h"
 
 /**
@@ -39,53 +39,53 @@ LineEditor::LineEditor(
 
 	ui->m_end1_cb->addItem(
 				QET::Icons::EndLineNone,
-				tr("Normale",
+				tr("Normal",
 				   "type of the 1st end of a line"),
 				Qet::None    );
 	ui->m_end1_cb->addItem(
 				QET::Icons::EndLineSimple,
-				tr("Flèche simple",
+				tr("Simple arrow",
 				   "type of the 1st end of a line"),
 				Qet::Simple  );
 	ui->m_end1_cb->addItem(
 				QET::Icons::EndLineTriangle,
-				tr("Flèche triangulaire",
+				tr("Triangle arrow",
 				   "type of the 1st end of a line"),
 				Qet::Triangle);
 	ui->m_end1_cb->addItem(
 				QET::Icons::EndLineCircle,
-				tr("Cercle",
+				tr("Circle",
 				   "type of the 1st end of a line"),
 				Qet::Circle  );
 	ui->m_end1_cb->addItem(
 				QET::Icons::EndLineDiamond,
-				tr("Carré",
+				tr("Diamond",
 				   "type of the 1st end of a line"),
 				Qet::Diamond );
 
 	ui->m_end2_cb->addItem(
 				QET::Icons::EndLineNone,
-				tr("Normale",
+				tr("Normal",
 				   "type of the 1st end of a line"),
 				Qet::None    );
 	ui->m_end2_cb->addItem(
 				QET::Icons::EndLineSimple,
-				tr("Flèche simple",
+				tr("Simple arrow",
 				   "type of the 1st end of a line"),
 				Qet::Simple  );
 	ui->m_end2_cb->addItem(
 				QET::Icons::EndLineTriangle,
-				tr("Flèche triangulaire",
+				tr("Triangle arrow",
 				   "type of the 1st end of a line"),
 				Qet::Triangle);
 	ui->m_end2_cb->addItem(
 				QET::Icons::EndLineCircle,
-				tr("Cercle",
+				tr("Circle",
 				   "type of the 1st end of a line"),
 				Qet::Circle  );
 	ui->m_end2_cb->addItem(
 				QET::Icons::EndLineDiamond,
-				tr("Carré",
+				tr("Diamond",
 				   "type of the 1st end of a line"),
 				Qet::Diamond );
 
@@ -155,6 +155,16 @@ bool LineEditor::setParts(QList<CustomElementPart *> parts)
 	if (!setPart(parts.first())) {
 		return false;
 	}
+
+	// setPart() no-ops when parts.first() is already m_part (its own
+	// identity guard), which skips updateForm(). That is fine when this
+	// editor widget stayed on screen the whole time, but since PR #675
+	// keeps the same editor instance installed across selection changes
+	// instead of tearing it down, an already-shown single line can also be
+	// parts.first() of a later multi-selection -- and without this call
+	// the geometry spinboxes keep showing whatever was in them before,
+	// not this selection's actual first line.
+	updateForm();
 
 	return m_style->setParts(parts);
 }
@@ -305,7 +315,7 @@ void LineEditor::firstEndEdited()
 		if (end != line->property("end1"))
 		{
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(line, "end1", line->property("end1"), end);
-			undo->setText(tr("Modifier une ligne"));
+			undo->setText(tr("Edit a line"));
 			elementScene()->undoStack().push(undo);
 		}
 	}
@@ -353,7 +363,7 @@ void LineEditor::secondEndEdited()
 		if (end != line->property("end2"))
 		{
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(line, "end2", line->property("end2"), end);
-			undo->setText(tr("Modifier une ligne"));
+			undo->setText(tr("Edit a line"));
 			elementScene()->undoStack().push(undo);
 		}
 	}

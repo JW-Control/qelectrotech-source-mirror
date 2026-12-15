@@ -19,9 +19,10 @@
 #define DIAGRAM_CONTENT_H
 
 #include <QSet>
+#include <optional>
 #include <QVector>
 
-#include "../qetgraphicsitem/terminalelement.h"
+#include <qetgraphicsitem/terminalelement.h>
 
 class QGraphicsItem;
 class Conductor;
@@ -35,6 +36,7 @@ class Diagram;
 class DiagramTextItem;
 class QetGraphicsTableItem;
 class TerminalStripItem;
+class DimensionItem;
 
 /**
 	This class provides a container that makes the transmission of diagram content
@@ -66,18 +68,19 @@ class DiagramContent
 			TextGroup = 256,
 			Tables = 512,
 			TerminalStrip = 1024,
-			All = 2047,
-			SelectedOnly = 2048
+			Dimensions = 2048,
+			All = 4095,
+			SelectedOnly = 4096
 		};
 		
 		QList<Element *> m_elements;
 		QSet<IndependentTextItem *> m_text_fields;
 		QSet<DiagramImageItem *> m_images;
 		QSet<QetShapeItem *> m_shapes;
+		QSet<DimensionItem *> m_dimensions;
 		QList<Conductor *> m_conductors_to_update;
 		QList<Conductor *> m_conductors_to_move;
 		QList<Conductor *> m_other_conductors;
-		QList<Conductor *> m_potential_conductors;
 		QSet<DynamicElementTextItem *> m_element_texts;
 		QSet<ElementTextItemGroup *> m_texts_groups;
 		QList<QGraphicsItem *> m_selected_items;
@@ -89,6 +92,7 @@ class DiagramContent
 		QList<DiagramTextItem *> selectedTexts() const;
 		QList<ElementTextItemGroup *> selectedTextsGroup() const;
 		QList<Conductor *> conductors(int = AnyConductor) const;
+		QList<Conductor *> potentialConductors() const;
 		bool hasDeletableItems() const;
 		bool hasCopiableItems() const;
 		QList<QGraphicsItem *> items(int = All) const;
@@ -100,6 +104,15 @@ class DiagramContent
 		DiagramContent& operator+=(const DiagramContent& other);
 		bool potentialIsManaged(QList<Conductor *>conductors);
 		bool hasTextEditing();
+
+	private:
+		int removePinnedGroups();
+			/// The wires potentialConductors() is made from, in order
+		QList<Conductor *> m_potential_candidates;
+			/// One wire of each potential, worked out when first asked:
+			/// following a potential goes through folio reports to other
+			/// folios, building those not built yet (lazy folios)
+		mutable std::optional<QList<Conductor *>> m_potential_conductors;
 };
 QDebug &operator<<(QDebug, DiagramContent &);
 #endif

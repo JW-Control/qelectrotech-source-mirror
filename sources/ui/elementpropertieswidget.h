@@ -42,6 +42,7 @@ class ElementPropertiesWidget : public AbstractElementPropertiesEditorWidget
 		void apply() override;
 		void reset() override;
 		bool setLiveEdit(bool live_edit) override;
+		QString title() const override {return tr("Element properties");}
 
 	public slots:
 		void findInPanel ();
@@ -61,6 +62,7 @@ class ElementPropertiesWidget : public AbstractElementPropertiesEditorWidget
 		QTabWidget *m_tab;
 		QList <AbstractElementPropertiesEditorWidget *> m_list_editor;
 		QWidget *m_general_widget;
+		bool m_text_tab_wanted = false;
 };
 
 #endif // ELEMENTPROPERTIESWIDGET_H

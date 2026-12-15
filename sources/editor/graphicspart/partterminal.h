@@ -18,7 +18,7 @@
 #ifndef PART_TERMINAL_H
 #define PART_TERMINAL_H
 
-#include "../../properties/terminaldata.h"
+#include <properties/terminaldata.h>
 #include "customelementgraphicpart.h"
 
 #include <QUuid>
@@ -44,6 +44,7 @@ class PartTerminal : public CustomElementGraphicPart
 	Q_PROPERTY(QColor label_color READ labelColor WRITE setLabelColor)
 	Q_PROPERTY(bool use_master_label READ useMasterLabel WRITE setUseMasterLabel)
 	Q_PROPERTY(int master_label_index READ masterLabelIndex WRITE setMasterLabelIndex)
+	Q_PROPERTY(QString potential READ potential WRITE setPotential)
 
 	public:
 		// constructors, destructor
@@ -56,6 +57,7 @@ class PartTerminal : public CustomElementGraphicPart
 		void orientationChanged();
 		void nameChanged();
 		void terminalTypeChanged();
+		void potentialChanged();
 		void showNameChanged();
 		void labelPosChanged();
 		void labelFontChanged();
@@ -96,8 +98,8 @@ class PartTerminal : public CustomElementGraphicPart
 
 		void  setRotation(qreal angle);
 		qreal rotation() const;
-		void  flip();
-		void  mirror();
+		void  flip(qreal axis_y = 0);
+		void  mirror(qreal axis_x = 0);
                 void nextOrientation();
                 void previousOrientation();
 
@@ -105,7 +107,7 @@ class PartTerminal : public CustomElementGraphicPart
 		QString terminalName() const { return d -> m_name; }
 		void setTerminalName(const QString& name);
 
-		QString name() const override { return QObject::tr("Borne");}
+		QString name() const override { return QObject::tr("Terminal");}
 
 		TerminalData::Type terminalType() const {return d->m_type;}
 		void setTerminalType(TerminalData::Type type);
@@ -140,7 +142,13 @@ class PartTerminal : public CustomElementGraphicPart
 		int masterLabelIndex() const { return d->m_master_label_index; }
 		void setMasterLabelIndex(int index);
 
+		QString potential() const { return d->m_potential; }
+		void setPotential(const QString &potential);
+
 		void setNewUuid();
+			//The terminal's own uuid, the one saved on <terminal>: hides
+			//CustomElementGraphicPart::uuid(), which a terminal never saves.
+		QUuid uuid() const;
 
 		QRectF labelRect() const;
 

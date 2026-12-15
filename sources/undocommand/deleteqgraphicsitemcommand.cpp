@@ -16,20 +16,27 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "deleteqgraphicsitemcommand.h"
+#include <wiringrules.h>
 
-#include "../diagram.h"
+#include <cable/cablemanager.h>
+#include <diagram.h>
+#include <qetproject.h>
+#include <TerminalStrip/realterminal.h>
+#include <TerminalStrip/terminalstrip.h>
+#include <TerminalStrip/terminalstripbridge.h>
 #include "addgraphicsobjectcommand.h"
-#include "../qetdiagrameditor.h"
-#include "../qetgraphicsitem/ViewItem/qetgraphicstableitem.h"
-#include "../qetgraphicsitem/conductor.h"
-#include "../qetgraphicsitem/conductortextitem.h"
-#include "../qetgraphicsitem/dynamicelementtextitem.h"
-#include "../qetgraphicsitem/element.h"
-#include "../qetgraphicsitem/elementtextitemgroup.h"
-#include "../qetgraphicsitem/terminal.h"
+#include <qetdiagrameditor.h>
+#include <qetgraphicsitem/ViewItem/qetgraphicstableitem.h>
+#include <qetgraphicsitem/conductor.h>
+#include <qetgraphicsitem/conductortextitem.h>
+#include <qetgraphicsitem/dynamicelementtextitem.h>
+#include <qetgraphicsitem/element.h>
+#include <qetgraphicsitem/elementtextitemgroup.h>
+#include <shownkinds.h>
+#include <qetgraphicsitem/terminal.h>
 #include "addelementtextcommand.h"
-#include "../TerminalStrip/realterminal.h"
-#include "../TerminalStrip/physicalterminal.h"
+#include <TerminalStrip/realterminal.h>
+#include <TerminalStrip/physicalterminal.h>
 
 /**
 	@brief DeleteQGraphicsItemCommand::DeleteQGraphicsItemCommand
@@ -102,8 +109,48 @@ DeleteQGraphicsItemCommand::DeleteQGraphicsItemCommand(
 		}
 	}
 
+		//The deleted symbols take their terminal with them out of their
+		//terminal block, and the bridges they are in lose them: the
+		//count of a bridge goes down, and one left with a single
+		//terminal is no bridge any more. The undo puts both back the
+		//way they were, every terminal in its place.
+	for (const auto &terminal : m_removed_contents.m_terminal_elements)
+	{
+		if (terminal.isNull() || !terminal->parentTerminalStrip()) {
+			continue;
+		}
+		TerminalStrip *strip_ = terminal->parentTerminalStrip();
+		const auto real_ = terminal->realTerminal();
+		const auto physical_ = real_ ? real_->physicalTerminal() : QSharedPointer<PhysicalTerminal>();
+		if (physical_ && physical_->terminalStrip() == strip_) {
+			m_left_terminals.append({strip_, physical_, strip_->pos(physical_),
+									 physical_->realTerminals(), real_, false});
+		}
+		if (!real_) {
+			continue;
+		}
+		for (const auto &bridge_ : strip_->bridgesOf(real_))
+		{
+			if (!bridge_) {
+				continue;
+			}
+			LeftBridge *record_ = nullptr;
+			for (LeftBridge &left_ : m_left_bridges) {
+				if (left_.bridge == bridge_) {
+					record_ = &left_;
+					break;
+				}
+			}
+			if (!record_) {
+				m_left_bridges.append({strip_, bridge_, bridge_->realTerminals(), {}, false});
+				record_ = &m_left_bridges.last();
+			}
+			record_->leaving << real_;
+		}
+	}
+
 	setText(QString(QObject::tr(
-				"supprimer %1",
+				"delete %1",
 				"undo caption - %1 is a sentence listing the removed content"))
 		.arg(m_removed_contents.sentence(DiagramContent::All)));
 	//Table is now managed by m_table_scene_hash,
@@ -145,6 +192,29 @@ bool DeleteQGraphicsItemCommand::hasNonDeletableTerminal(const DiagramContent &c
     }
 
     return false;
+}
+
+/**
+ * @brief DeleteQGraphicsItemCommand::hasMultiLevelTerminal
+ * Return true if @a content holds a terminal element which belongs to a
+ * physical terminal with more than one level. Such a one is left to the
+ * terminal strip editor for now: which level of the terminal goes with
+ * the symbol is not decided yet.
+ * @param content
+ */
+bool DeleteQGraphicsItemCommand::hasMultiLevelTerminal(const DiagramContent &content)
+{
+	for (const auto &terminal : content.m_terminal_elements)
+	{
+		if (!terminal.isNull()
+			&& terminal->parentTerminalStrip()
+			&& terminal->realTerminal()->physicalTerminal()
+			&& terminal->realTerminal()->physicalTerminal()->levelCount() != 1) {
+			return true;
+		}
+	}
+
+	return false;
 }
 
 /**
@@ -206,17 +276,44 @@ void DeleteQGraphicsItemCommand::setPotentialsOfRemovedElements()
 			}
 
 			ConductorProperties properties = hub_terminal->conductors().first()->properties();
-			for (Terminal *t : terminals_to_connect_list)
+
+				//Every terminal to the hub (a star), or, when the project
+				//limits the wires per terminal (discussion #1158), one after
+				//another (a chain): a star gives the hub a wire per other
+				//terminal, which the limit forbids.
+			QList<std::pair<Terminal *, Terminal *>> pairs;
+			const QETProject *project = hub_terminal->diagram() ? hub_terminal->diagram()->project() : nullptr;
+			if (project && WiringRules::chainsWires(project->wiringRules(), WiringRules::masterEnabled()))
+			{
+				QList<Terminal *> chain {hub_terminal};
+				chain << terminals_to_connect_list;
+				QList<QPointF> points;
+				for (Terminal *ct : std::as_const(chain)) {
+					points << ct->scenePos();
+				}
+				const QList<int> order = WiringRules::chainOrder(points);
+				for (int i = 1 ; i < order.size() ; ++i) {
+					pairs.append(std::make_pair(chain.at(order.at(i - 1)), chain.at(order.at(i))));
+				}
+			}
+			else
+			{
+				for (Terminal *t : std::as_const(terminals_to_connect_list)) {
+					pairs.append(std::make_pair(hub_terminal, t));
+				}
+			}
+
+			for (const auto &new_pair : std::as_const(pairs))
 			{
 					//If a conductor was already created between these two terminals
 					//in this undo command, from another removed element, we do nothing
 				bool exist_ = false;
 				for (std::pair<Terminal *, Terminal *> pair : m_connected_terminals)
 				{
-					if  (pair.first == hub_terminal && pair.second == t) {
+					if  (pair.first == new_pair.first && pair.second == new_pair.second) {
 						exist_ = true;
 						continue;
-					} else if (pair.first == t && pair.second == hub_terminal) {
+					} else if (pair.first == new_pair.second && pair.second == new_pair.first) {
 						exist_ = true;
 						continue;
 					}
@@ -224,11 +321,27 @@ void DeleteQGraphicsItemCommand::setPotentialsOfRemovedElements()
 
 				if (exist_ == false)
 				{
-					m_connected_terminals.append(std::make_pair<Terminal *, Terminal *>((Terminal *)hub_terminal, (Terminal *)t));
+					m_connected_terminals.append(new_pair);
 					qInfo() << "m_connected_terminals" << m_connected_terminals;
-					Conductor *new_cond = new Conductor(hub_terminal, t);
+					Conductor *new_cond = new Conductor(new_pair.first, new_pair.second);
 					new_cond->setProperties(properties);
-					new AddGraphicsObjectCommand(new_cond, t->diagram(), QPointF(), this);
+						//The wire that joins the two left by the removed
+						//symbol gets its uuid from its two ends, as a wire
+						//saved without one does on load (Diagram::fromXml()):
+						//the same deletion then saves the same file every
+						//time, not a random uuid each run (F115)
+					if (QETProject *wire_project = new_pair.second->diagram()
+							? new_pair.second->diagram()->project() : nullptr) {
+						auto end = [](const Terminal *t) {
+							return t->parentElement()->uuid().toString()
+									+ QLatin1Char('/') + t->stableUuid().toString();
+						};
+						QStringList ends{end(new_pair.first), end(new_pair.second)};
+						ends.sort();
+						new_cond->setUuid(wire_project->derivedItemUuid(
+								QStringLiteral("conductor"), ends.join(QLatin1Char('\n'))));
+					}
+					new AddGraphicsObjectCommand(new_cond, new_pair.second->diagram(), QPointF(), this);
 				}
 			}
 		}
@@ -307,6 +420,50 @@ void DeleteQGraphicsItemCommand::undo()
 		}
 	}
 
+		//Back on the sheet and linked again: the cables which run over
+		//this report claim their wire on the other side once more.
+	for (Element *e : m_removed_contents.m_elements) {
+		if (e && (e->linkType() & Element::AllReport)) {
+			CableManager::refreshLabels(m_diagram->project());
+			break;
+		}
+	}
+
+		//The wires are back on the sheet: a mark of a cable which stood
+		//on one of them while they were gone takes that wire again
+	if (m_removed_contents.count(DiagramContent::AnyConductor)) {
+		CableManager::rebindOrphanCores(m_diagram->project());
+	}
+
+		//The terminals the deleted symbols took with them come back to
+		//their place in their terminal block: every level of a
+		//multi-level terminal in the place it had, the last one first so
+		//every one of them finds its place again
+	for (auto it = m_left_terminals.crbegin() ; it != m_left_terminals.crend() ; ++it)
+	{
+		if (!it->strip || !it->physical) {
+			continue;
+		}
+		it->physical->setTerminals(it->levels);
+		if (it->left_strip) {
+			it->strip->insertTerminals(it->position, {it->physical});
+		}
+	}
+
+		//The bridges the deleted terminals left come back the way they
+		//were: what stayed is taken off first, so every terminal of a
+		//bridge returns in the place it had
+	for (const LeftBridge &left_ : m_left_bridges)
+	{
+		if (left_.dissolved && left_.strip) {
+			left_.strip->restoreBridge(left_.bridge);
+		}
+		if (left_.bridge) {
+			left_.bridge->removeTerminals(left_.bridge->realTerminals());
+			left_.bridge->addTerminals(left_.terminals);
+		}
+	}
+
 	QUndoCommand::undo();
 }
 
@@ -318,13 +475,49 @@ void DeleteQGraphicsItemCommand::redo()
 {
 	m_diagram -> showMe();
 
+		//The bridges the deleted terminals are in lose them, and one
+		//left with a single terminal is no bridge any more
+	for (LeftBridge &left_ : m_left_bridges)
+	{
+		if (left_.bridge) {
+			left_.bridge->removeTerminals(left_.leaving);
+			if (!left_.dissolved && left_.bridge->realTerminals().size() < 2) {
+				left_.dissolved = true;
+			}
+			if (left_.dissolved && left_.strip) {
+				left_.strip->removeBridge(left_.bridge);
+			}
+		}
+	}
+
+		//The deleted symbols take their terminal with them out of their
+		//terminal block: what the terminal strip editor shows follows.
+		//A block with one level goes with it; a level of a bigger block
+		//leaves and the block stays -- until the last level goes, and
+		//the block goes with it too.
+	for (LeftTerminal &left_ : m_left_terminals)
+	{
+		if (!left_.strip || !left_.physical || !left_.leaving) {
+			continue;
+		}
+		const auto physical_of_leaving_ = left_.leaving->physicalTerminal();
+		left_.left_strip = left_.levels.size() <= 1
+			|| (physical_of_leaving_ && physical_of_leaving_->realTerminalCount() <= 1);
+		if (left_.left_strip) {
+			left_.strip->removeTerminal(left_.physical);
+		} else {
+			left_.strip->removeTerminal(left_.leaving);
+		}
+	}
+
 	for(Conductor *c : m_removed_contents.conductors(DiagramContent::AnyConductor))
 	{
 			//If option one text per folio is enable, and the text item of
 			//current conductor is visible (that mean the conductor have the single displayed text)
 			//We call adjustTextItemPosition to other conductor at the same potential to keep
 			//a visible text on this potential.
-		if (m_diagram -> defaultConductorProperties.m_one_text_per_folio && c -> textItem() -> isVisible())
+			//wantsVisible(): also while wire texts are hidden (View > Show)
+		if (m_diagram -> defaultConductorProperties.m_one_text_per_folio && ShownKinds::wantsVisible(c -> textItem()))
 		{
 			QList <Conductor *> conductor_list;
 			conductor_list << c -> relatedPotentialConductors(false).values();
@@ -358,6 +551,24 @@ void DeleteQGraphicsItemCommand::redo()
 
 	for(QGraphicsItem *item : m_removed_contents.items())
 		m_diagram->removeItem(item);
+
+		//A folio report carries a cable core over to the next sheet:
+		//taking one away (putting it back is undo, below) changes which
+		//wires belong to which cable, so the cable fields are worked
+		//out again straight away.
+	for (Element *e : m_removed_contents.m_elements) {
+		if (e && (e->linkType() & Element::AllReport)) {
+			CableManager::refreshLabels(m_diagram->project());
+			break;
+		}
+	}
+
+		//The wires are gone, but the marks of the cable cores they were
+		//stand on: whichever wire comes to stand on one of them again
+		//takes it (CableManager::rebindOrphanCores)
+	if (m_removed_contents.count(DiagramContent::AnyConductor)) {
+		CableManager::rebindOrphanCores(m_diagram->project());
+	}
 
 	QUndoCommand::redo();
 }

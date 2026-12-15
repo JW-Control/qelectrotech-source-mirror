@@ -16,23 +16,47 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "elementpropertieswidget.h"
+#include "potentialsourceswidget.h"
 
-#include "../diagram.h"
-#include "../diagramposition.h"
-#include "../qetapp.h"
-#include "../qetgraphicsitem/dynamicelementtextitem.h"
-#include "../qetgraphicsitem/element.h"
-#include "../qetgraphicsitem/elementtextitemgroup.h"
-#include "../qeticons.h"
+#include <diagram.h>
+#include <diagramposition.h>
+#include <drawinglayers/drawinglayers.h>
+#include <qetapp.h>
+#include <qetproject.h>
+#include <undocommand/drawinglayerscommand.h>
+#include <QComboBox>
+#include <QSettings>
+#include <qetgraphicsitem/dynamicelementtextitem.h>
+#include <qetgraphicsitem/element.h>
+#include <qetgraphicsitem/elementtextitemgroup.h>
+#include <qetgraphicsitem/masterelement.h>
+#include <qeticons.h>
 #include "dynamicelementtextitemeditor.h"
+#include "elementarticleswidget.h"
 #include "elementinfowidget.h"
+#include "elementterminalswidget.h"
+#include "terminalpropertieswidget.h"
 #include "linksingleelementwidget.h"
 #include "masterpropertieswidget.h"
 #include "plclinkwidget.h"
+#include "dockfit.h"
 
+#include <dataBase/qetdbfile.h>
+
+#include <QCheckBox>
+#include <QDateTime>
+#include <QFileInfo>
+#include <QClipboard>
+#include <QGuiApplication>
 #include <QLabel>
+#include <QLocale>
 #include <QUndoStack>
 #include <QVBoxLayout>
+
+namespace {
+	//The tab last picked in the selection properties panel
+QString s_live_tab;
+}
 
 /**
 	@brief ElementPropertiesWidget::ElementPropertiesWidget
@@ -116,12 +140,20 @@ void ElementPropertiesWidget::setElement(Element *element)
 			//If previous element is same type as new element we just call setElement for each editor
 		if(previous_element->linkType() == m_element->linkType())
 		{
-			foreach (AbstractElementPropertiesEditorWidget *aepew, m_list_editor)
-			{
-				aepew->setElement(m_element);
-				addGeneralWidget();
+			bool chained_changed = false;
+			if (m_element->linkType() & Element::AllReport) {
+				bool prev_chained = previous_element->diagram() && previous_element->diagram()->project() && previous_element->diagram()->project()->chainedReports();
+				bool new_chained = m_element->diagram() && m_element->diagram()->project() && m_element->diagram()->project()->chainedReports();
+				chained_changed = (prev_chained != new_chained);
 			}
-			return;
+			if (!chained_changed) {
+				foreach (AbstractElementPropertiesEditorWidget *aepew, m_list_editor)
+				{
+					aepew->setElement(m_element);
+					addGeneralWidget();
+				}
+				return;
+			}
 		}
 	}
 	updateUi();
@@ -147,6 +179,7 @@ void ElementPropertiesWidget::setDynamicText(DynamicElementTextItem *text)
 			{
 				DynamicElementTextItemEditor *detie = static_cast<DynamicElementTextItemEditor *>(aepew);
 				m_tab->setCurrentWidget(detie);
+				m_text_tab_wanted = true;
 				detie->setCurrentText(text);
 			}
 		}
@@ -173,6 +206,7 @@ void ElementPropertiesWidget::setTextsGroup(ElementTextItemGroup *group)
 			{
 				DynamicElementTextItemEditor *detie = static_cast<DynamicElementTextItemEditor *>(aepew);
 				m_tab->setCurrentWidget(detie);
+				m_text_tab_wanted = true;
 				detie->setCurrentGroup(group);
 			}
 		}
@@ -186,21 +220,26 @@ void ElementPropertiesWidget::setTextsGroup(ElementTextItemGroup *group)
 */
 void ElementPropertiesWidget::apply()
 {
-	QList <QUndoCommand *> undo_list;
+	QUndoStack &stack = m_element->diagram()->undoStack();
+	bool macro_started = false;
 
-	foreach (PropertiesEditorWidget *pew, m_list_editor)
+		//Evaluate and push each editor's undo sequentially so editors sharing
+		//m_element->elementInformations() (Information and Articles) merge cleanly.
+	for (PropertiesEditorWidget *pew : std::as_const(m_list_editor))
+	{
 		if (QUndoCommand *undo = pew->associatedUndo())
-			undo_list << undo;
+		{
+			if (!macro_started)
+			{
+				stack.beginMacro(undo->text());
+				macro_started = true;
+			}
+			stack.push(undo);
+		}
+	}
 
-	if (undo_list.isEmpty()) return;
-
-	QString str;
-	foreach(QUndoCommand *uc, undo_list) str += uc->text() += " ";
-
-	QUndoStack &stack = m_element -> diagram() -> undoStack();
-	stack.beginMacro(str);
-	foreach(QUndoCommand *uc, undo_list) stack.push(uc);
-	stack.endMacro();
+	if (macro_started)
+		stack.endMacro();
 
 	foreach(PropertiesEditorWidget *pew, m_list_editor)
 		pew->updateUi();
@@ -223,6 +262,18 @@ bool ElementPropertiesWidget::setLiveEdit(bool live_edit)
 	foreach (AbstractElementPropertiesEditorWidget *aepew, m_list_editor)
 		aepew->setLiveEdit(m_live_edit);
 
+	if (m_live_edit && !m_text_tab_wanted && !s_live_tab.isEmpty())
+	{
+		for (int i = 0 ; i < m_tab->count() ; ++i)
+		{
+			if (m_tab->tabText(i) == s_live_tab)
+			{
+				m_tab->setCurrentIndex(i);
+				break;
+			}
+		}
+	}
+
 	return true;
 }
 
@@ -234,7 +285,7 @@ void ElementPropertiesWidget::findInPanel()
 {
 	if (m_element && m_diagram)
 	{
-		m_diagram->findElementRequired(m_element.data()->location());
+		m_diagram->findElementRequired(m_element.data()->location().forFindAndEdit());
 		emit findEditClicked();
 	}
 }
@@ -247,9 +298,12 @@ void ElementPropertiesWidget::editElement()
 {
 	if (m_element && m_diagram)
 	{
-		m_diagram->findElementRequired(m_element.data()->location());
-		QETApp::instance()->openElementLocations(QList<ElementsLocation>() << m_element.data()->location());
+		const ElementsLocation location = m_element.data()->location().forFindAndEdit();
+		m_diagram->findElementRequired(location);
+			//Close the properties dialog, if any, first: it is
+			//application modal, and would block the symbol editor
 		emit findEditClicked();
+		QETApp::instance()->openElementLocations(QList<ElementsLocation>() << location);
 	}
 }
 
@@ -260,6 +314,14 @@ void ElementPropertiesWidget::editElement()
 void ElementPropertiesWidget::buildGui()
 {
 	m_tab = new QTabWidget(this);
+		//The selection properties panel builds a new editor each time
+		//the selection goes from one element to something else and back:
+		//it opens on the tab last picked there (#1439)
+	connect(m_tab, &QTabWidget::tabBarClicked, this, [this](int index) {
+		if (m_live_edit && index >= 0) {
+			s_live_tab = m_tab->tabText(index);
+		}
+	});
 	QVBoxLayout *main_layout = new QVBoxLayout(this);
 	main_layout -> addWidget(m_tab);
 	setLayout(main_layout);
@@ -285,23 +347,37 @@ void ElementPropertiesWidget::updateUi()
 		m_general_widget = nullptr;
 	}
 
+	auto addInfoAndArticlesTabs = [this]()
+	{
+		m_list_editor << new ElementInfoWidget(m_element, this);
+		m_list_editor << new ElementArticlesWidget(m_element, this);
+	};
+
 		//Create editor according to the type of element
 	switch (m_element -> linkType())	{
 		case Element::Simple:
-			m_list_editor << new ElementInfoWidget(m_element, this);
+			addInfoAndArticlesTabs();
 			break;
 		case Element::Thumbnail:
-			m_list_editor << new ElementInfoWidget(m_element, this);
+			addInfoAndArticlesTabs();
 			break;
 		case Element::NextReport:
+		case Element::PreviousReport: {
+			bool enable_chained = false;
+			if (m_element->diagram() && m_element->diagram()->project()) {
+				enable_chained = m_element->diagram()->project()->chainedReports();
+			} else {
+				enable_chained = QSettings().value(QStringLiteral("project/enable-chained-reports"), false).toBool();
+			}
+			if (enable_chained) {
+				addInfoAndArticlesTabs();
+			}
 			m_list_editor << new LinkSingleElementWidget(m_element, this);
 			break;
-		case Element::PreviousReport:
-			m_list_editor << new LinkSingleElementWidget(m_element, this);
-			break;
+		}
 		case Element::Master:
 			m_list_editor << new MasterPropertiesWidget(m_element, this);
-			m_list_editor << new ElementInfoWidget(m_element, this);
+			addInfoAndArticlesTabs();
 			break;
 		case Element::Slave:
 			if (m_element->elementData().m_slave_type == ElementData::PLCSlave)
@@ -310,7 +386,16 @@ void ElementPropertiesWidget::updateUi()
 				m_list_editor << new LinkSingleElementWidget(m_element, this);
 			break;
 		case Element::Terminale:
-			m_list_editor << new ElementInfoWidget(m_element, this);
+			m_list_editor << new TerminalPropertiesWidget(m_element, this);
+			addInfoAndArticlesTabs();
+			break;
+		case Element::Junction:
+			//A junction is a connection point on a wire rather than a
+			//part: it takes no label, no formula and no description of
+			//its own, so the information page would have nothing to say
+			//(#1500). What a junction does take -- which of its
+			//connections the wire comes in at and where it goes on to --
+			//belongs to the symbol and is set in the element editor.
 			break;
 		case Element::ConductorDefinition:
 			break;
@@ -318,6 +403,12 @@ void ElementPropertiesWidget::updateUi()
 		default:
 			break;
 	}
+		//The types its terminals give, in a project that takes them there
+	if (PotentialSourcesWidget::isWanted(m_element))
+		m_list_editor << new PotentialSourcesWidget(m_element, this);
+		//The names of the terminals and how they are drawn, this copy of
+		//the symbol's own
+	m_list_editor << new ElementTerminalsWidget(m_element, this);
 	m_list_editor << new DynamicElementTextItemEditor(m_element, this);
 
 		//Add each editors in tab widget
@@ -355,7 +446,7 @@ void ElementPropertiesWidget::addGeneralWidget()
 		delete m_general_widget;
 	}
 	m_general_widget = generalWidget();
-	m_tab -> addTab(m_general_widget, tr("Général"));
+	m_tab -> addTab(m_general_widget, tr("General"));
 	m_tab->setCurrentIndex(index);
 }
 
@@ -365,25 +456,85 @@ void ElementPropertiesWidget::addGeneralWidget()
 */
 QWidget *ElementPropertiesWidget::generalWidget()
 {
-	QString description_string(tr("Élement\n"));
+	QString description_string(tr("Element\n"));
 
 		// some element characteristic
-	description_string += QString(tr("Nom : %1\n")).arg(m_element -> name());
+	description_string += QString(tr("Name : %1\n")).arg(m_element -> name());
 	int folio_index = m_diagram -> folioIndex();
 	if (folio_index != -1) {
-		description_string += QString(tr("Folio : %1\n")).arg(folio_index + 1);
+		description_string += QString(tr("Sheet : %1\n")).arg(folio_index + 1);
 	}
-	description_string += QString(tr("Type : %1\n")).arg(m_element->elementData().typeToString());
-	description_string += QString(tr("Sous-type : %1\n")).arg(m_element ->kindInformations()["type"].toString());
+	description_string += QString(tr("Type: %1\n")).arg(m_element->elementData().typeToString());
+	description_string += QString(tr("Sub-type : %1\n")).arg(m_element ->kindInformations()["type"].toString());
 	description_string += QString(tr("Position : %1\n")).arg(m_diagram -> convertPosition(m_element -> scenePos()).toString());
 	description_string += QString(tr("Rotation : %1°\n")).arg(m_element.data()->rotation());
-	description_string += QString(tr("Dimensions : %1*%2\n")).arg(m_element -> size().width()).arg(m_element -> size().height());
-	description_string += QString(tr("Bornes : %1\n")).arg(m_element -> terminals().count());
-	if (m_element->linkType() == Element::Master){
-	description_string += QString(tr("Nombre maximum de contacts esclaves définis : %1\n")).arg(m_element -> elementData().m_max_slaves);
-	description_string += QString(tr("Nombre de contacts esclaves utilisés : %1\n")).arg(m_element ->linkedElements().count());
+	description_string += QString(tr("Dimensions : %1 × %2\n")).arg(m_element -> size().width()).arg(m_element -> size().height());
+	description_string += QString(tr("Terminals : %1\n")).arg(m_element -> terminals().count());
+	if (m_element->linkType() == Element::Master)
+	{
+			//The declared limit is optional: -1 means the element sets no
+			//limit at all, which is worth saying rather than printing "-1".
+		const int max_slaves = m_element->elementData().m_max_slaves;
+		description_string += max_slaves == -1
+				? QString(tr("Maximum number of slave contacts defined:  not defined\n"))
+				: QString(tr("Maximum number of slave contacts defined:  %1\n")).arg(max_slaves);
+
+			//Left as a count of linked elements: the line above is a number
+			//of slots, and a slave fills one slot however many contacts it
+			//carries, so the two stay in the same unit.
+		description_string += QString(tr("Number of slave contacts used : %1\n")).arg(m_element->linkedElements().count());
+
+			//The breakdown below is in contacts, not slots: it answers how
+			//many contacts an auxiliary block must provide.
+		const MasterElement *master =
+				static_cast<const MasterElement *>(m_element.data());
+		const ContactUsage usage    = master->contactUsage();
+		const ContactUsage capacity = master->contactCapacity();
+
+		if (capacity.total() > 0)
+		{
+				//The element declares contact groups, so it can say not
+				//only what has been used but what it has to offer. A type
+				//used beyond what is declared shows as e.g. "1/0", which
+				//is the point: it says this contact does not fit the part.
+			description_string += QString(tr("    Contacts : NO : %1/%2, NC : %3/%4, changeover : %5/%6, other : %7/%8\n"))
+					.arg(usage.no).arg(capacity.no)
+					.arg(usage.nc).arg(capacity.nc)
+					.arg(usage.sw).arg(capacity.sw)
+					.arg(usage.other).arg(capacity.other);
+		}
+		else if (usage.total() > 0)
+		{
+				//No declared groups, so a plain count of what is in use.
+			description_string += QString(tr("    Contacts : NO : %1, NC : %2, changeover : %3, other : %4\n"))
+					.arg(usage.no)
+					.arg(usage.nc)
+					.arg(usage.sw)
+					.arg(usage.other);
+		}
 	}
-	description_string += QString(tr("Emplacement : %1\n")).arg(m_element.data()->location().toString());
+		//Who last changed it, from the history its .qetdb keeps if it
+		//keeps one: as saved, not the edits since (QETDB-S6-SCOPE.md S6-5).
+		//Before the location, which can wrap onto several lines
+	QETProject *project = m_diagram->project();
+	if (project && QetDbFile::isDatabasePath(project->filePath()) && QFileInfo::exists(project->filePath())) {
+			//"ord  time  who@host  added|changed"
+		const QString last = QetDbFile::lastChange(project->filePath(), m_element->uuid().toString(), nullptr);
+		if (!last.isEmpty()) {
+			const QDateTime when = QDateTime::fromString(last.section(QStringLiteral("  "), 1, 1), Qt::ISODate);
+			description_string += tr("Last changed: save %1, %2, by %3\n")
+					.arg(last.section(QStringLiteral("  "), 0, 0),
+						 QLocale().toString(when.toLocalTime(), QLocale::ShortFormat),
+						 last.section(QStringLiteral("  "), 2, 2).section(QLatin1Char('@'), 0, 0));
+		}
+	}
+		//Narrow docks: a zero-width space after each slash lets the long
+		//path wrap there, rather than hold the panel at its whole length
+	const bool narrow = DockFit::enabled();
+	QString location = m_element.data()->location().toString();
+	if (narrow)
+		location.replace(QLatin1Char('/'), QStringLiteral("/\u200B"));
+	description_string += QString(tr("Location : %1\n")).arg(location);
 
 		// widget himself
 	QWidget *general_widget = new QWidget (m_tab);
@@ -395,6 +546,70 @@ QWidget *ElementPropertiesWidget::generalWidget()
 	label->setWordWrap(true);
 	label->setTextInteractionFlags(Qt::TextEditorInteraction);
 	vlayout_->addWidget(label);
+	if (narrow) {
+			//What is copied from the text gets no zero-width spaces
+		connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, label, [label] {
+			QClipboard *clipboard = QGuiApplication::clipboard();
+			const QString text = clipboard->text();
+			if (label->hasFocus() && text.contains(QChar(0x200B)))
+				clipboard->setText(QString(text).remove(QChar(0x200B)));
+		});
+	}
+
+		//checkbox to lock the element position on the diagram
+		//(same mechanism already used by images and drawn shapes)
+	QCheckBox *lock_pos_cb = new QCheckBox(tr("Lock Position"), general_widget);
+	lock_pos_cb->setChecked(!m_element->isMovable());
+	QPointer<Element> element = m_element;
+	connect(lock_pos_cb, &QCheckBox::clicked, this, [element](bool checked) {
+		if (element) {
+			element->setMovable(!checked);
+		}
+	});
+	vlayout_->addWidget(lock_pos_cb);
+
+		//layer assignment for the element (e.g. installation plans: EDV, Elektroinstallation)
+	if (project) {
+		QHBoxLayout *layer_layout = new QHBoxLayout;
+		QLabel *layer_label = new QLabel(tr("Layer:"), general_widget);
+		QComboBox *layer_cb = new QComboBox(general_widget);
+		layer_cb->setObjectName(QStringLiteral("m_element_layer_cb"));
+		layer_cb->addItem(tr("Default (none)"), QString());
+		for (const auto &choice : DrawingLayers::availableLayerChoices(project->drawingLayers())) {
+			const DrawingLayers::FixedKind fk = DrawingLayers::fixedKindOf(choice.first);
+			if (fk == DrawingLayers::FixedKind::FrameAndTitleBlock ||
+				fk == DrawingLayers::FixedKind::WireNumbers ||
+				fk == DrawingLayers::FixedKind::SymbolTexts ||
+				fk == DrawingLayers::FixedKind::CrossReferences) {
+				continue;
+			}
+			const QString label_text = choice.second.isEmpty()
+				? choice.first
+				: QStringLiteral("%1 - %2").arg(choice.first, choice.second);
+			layer_cb->addItem(label_text, choice.first);
+		}
+		const QString cur_layer = m_element->layer();
+		int idx = layer_cb->findData(cur_layer);
+		if (idx < 0 && !cur_layer.isEmpty()) {
+			layer_cb->addItem(cur_layer, cur_layer);
+			idx = layer_cb->count() - 1;
+		}
+		layer_cb->setCurrentIndex(idx >= 0 ? idx : 0);
+		QPointer<QETProject> proj_ptr = project;
+		connect(layer_cb, QOverload<int>::of(&QComboBox::activated), this,
+				[element, proj_ptr, layer_cb](int index) {
+			if (!element || !proj_ptr) return;
+			const QString new_layer = layer_cb->itemData(index).toString();
+			if (element->layer() == new_layer) return;
+			QHash<QGraphicsObject *, QString> items;
+			items.insert(element.data(), new_layer);
+			proj_ptr->undoStack()->push(
+				new DrawingLayersCommand(proj_ptr, proj_ptr->drawingLayers(), items));
+		});
+		layer_layout->addWidget(layer_label);
+		layer_layout->addWidget(layer_cb, 1);
+		vlayout_->addLayout(layer_layout);
+	}
 
 		//widget for the pixmap
 	QLabel *pix = new QLabel(general_widget);
@@ -402,14 +617,21 @@ QWidget *ElementPropertiesWidget::generalWidget()
 	vlayout_ -> addStretch();
 
 		//button widget
-	QPushButton *find_in_panel = new QPushButton(QET::Icons::ZoomDraw, tr("Retrouver dans le panel"), general_widget);
+	QPushButton *find_in_panel = new QPushButton(QET::Icons::ZoomDraw, tr("Find in the panel"), general_widget);
 	connect(find_in_panel, &QPushButton::clicked, this, &ElementPropertiesWidget::findInPanel);
-	QPushButton *edit_element = new QPushButton(QET::Icons::ElementEdit, tr("Éditer l'élément"), general_widget);
+	QPushButton *edit_element = new QPushButton(QET::Icons::ElementEdit, tr("Edit element"), general_widget);
 	connect(edit_element, &QPushButton::clicked, this, &ElementPropertiesWidget::editElement);
-	QHBoxLayout *hlayout_ = new QHBoxLayout;
-	hlayout_->addWidget(find_in_panel);
-	hlayout_->addWidget(edit_element);
-	vlayout_->addLayout(hlayout_);
+	if (narrow) {
+			//Below each other: side by side, the two held the panel at
+			//the width of both
+		vlayout_->addWidget(find_in_panel);
+		vlayout_->addWidget(edit_element);
+	} else {
+		QHBoxLayout *hlayout_ = new QHBoxLayout;
+		hlayout_->addWidget(find_in_panel);
+		hlayout_->addWidget(edit_element);
+		vlayout_->addLayout(hlayout_);
+	}
 
 		//Set the maximum size of the pixmap to the minimum size of the layout
 	QPixmap pixmap = m_element->pixmap();

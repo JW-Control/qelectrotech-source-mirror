@@ -4,11 +4,11 @@ setlocal EnableExtensions
 set "REPO=%~dp0"
 if "%REPO:~-1%"=="\" set "REPO=%REPO:~0,-1%"
 
-set "BUILD_DIR=%REPO%\build\jw-qet-dev"
+set "BUILD_DIR=%REPO%\build\jw-qet-dev-qt6"
 set "EXE=%BUILD_DIR%\qelectrotech.exe"
 set "MSYS_ROOT=C:\msys64"
 set "UCRT_BIN=%MSYS_ROOT%\ucrt64\bin"
-set "QT_PLUGIN_PATH=%MSYS_ROOT%\ucrt64\share\qt5\plugins"
+set "QT_PLUGIN_PATH=%MSYS_ROOT%\ucrt64\share\qt6\plugins"
 set "QT_QPA_PLATFORM_PLUGIN_PATH=%QT_PLUGIN_PATH%\platforms"
 
 set "SKIP_SYNC=0"
@@ -79,8 +79,8 @@ if not exist "%EXE%" (
     exit /b 1
 )
 
-if not exist "%UCRT_BIN%\Qt5Core.dll" (
-    echo [ERROR] No se encontro el runtime Qt5 UCRT64.
+if not exist "%UCRT_BIN%\Qt6Core.dll" (
+    echo [ERROR] No se encontro el runtime Qt6 UCRT64.
     echo Ejecuta:
     echo   setup-jw-qet-dev-environment.bat
     exit /b 1
@@ -95,13 +95,13 @@ echo   JW QET - Ejecutando estado actual del repo
 echo ============================================================
 echo EXE      : %EXE%
 echo Elements : %REPO%\elements
-echo Lang     : %REPO%\lang
+echo Lang     : %BUILD_DIR%\lang
 echo.
 
 if "%DETACH%"=="1" (
     echo [JW QET] Iniciando QElectroTech en proceso independiente...
     pushd "%REPO%"
-    start "" /D "%REPO%" "%EXE%" "--common-elements-dir=%REPO%\elements" "--common-tbt-dir=%REPO%\titleblocks" "--lang-dir=%REPO%\lang" >nul 2>&1
+    start "" /D "%REPO%" "%EXE%" "--common-elements-dir=%REPO%\elements" "--common-tbt-dir=%REPO%\titleblocks" "--lang-dir=%BUILD_DIR%\lang" >nul 2>&1
     if errorlevel 1 (
         popd
         echo [ERROR] Windows no pudo iniciar QElectroTech.
@@ -116,7 +116,7 @@ echo Cierra QElectroTech para volver a esta consola.
 echo.
 
 pushd "%REPO%"
-"%EXE%" "--common-elements-dir=%REPO%\elements" "--common-tbt-dir=%REPO%\titleblocks" "--lang-dir=%REPO%\lang"
+"%EXE%" "--common-elements-dir=%REPO%\elements" "--common-tbt-dir=%REPO%\titleblocks" "--lang-dir=%BUILD_DIR%\lang"
 set "RC=%ERRORLEVEL%"
 popd
 

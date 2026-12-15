@@ -19,7 +19,9 @@
 #define QET_APP_H
 
 #include "ElementsCollection/elementslocation.h"
+#include "dataBase/workingcopyrecovery.h"
 #include "qetarguments.h"
+#include "utils/projecttemplates.h"
 #include "titleblock/templatelocation.h"
 
 #include <QByteArray>
@@ -31,6 +33,7 @@ class QSplashScreen;
 class QMenu;
 class QAction;
 class QMainWindow;
+class KAutoSaveFile;
 
 #define QETAPP_COMMON_TBT_PROTOCOL "commontbt"
 #define QETAPP_COMPANY_TBT_PROTOCOL "companytbt"
@@ -47,6 +50,9 @@ class QETProject;
 class QETTitleBlockTemplateEditor;
 class QTextOrientationSpinBoxWidget;
 class RecentFiles;
+#ifdef QET_SPACEMOUSE_SUPPORT
+class SpaceMouseListener;
+#endif
 
 /**
 	@brief The QETApp class
@@ -67,6 +73,7 @@ class QETApp : public QObject
 	public:
 		static QETApp *instance();
 		void setLanguage(const QString &);
+		static QString interfaceLanguage() { return m_interface_language; }
 		static QString langFromSetting ();
 		void switchLayout(Qt::LayoutDirection);
 		static void printHelp();
@@ -91,6 +98,9 @@ class QETApp : public QObject
 		static QString commonTitleBlockTemplatesDir();
 		static QString companyTitleBlockTemplatesDir();
 		static QString customTitleBlockTemplatesDir();
+		static QString commonProjectTemplatesDir();
+		static QString customProjectTemplatesDir();
+		static QList<ProjectTemplates::Folder> projectTemplateFolders();
 		static QString userMacrosDir();
 		static bool registerProject(QETProject *);
 		static bool unregisterProject(QETProject *);
@@ -98,16 +108,30 @@ class QETApp : public QObject
 		static QETProject *project(const uint &);
 		static int projectId(const QETProject *);
 		static QString configDir();
+			/// The user's name for revisions (#2069): the User name
+			/// setting, else systemUserName()
+		static QString userName();
+			/// The login name the system gives, empty when it gives none
+		static QString systemUserName();
 		static QString dataDir();
 		static QString documentDir();
 		static QString pictureDir();
+		static QString lastPictureDir();
+		static QString lastPdfDir();
+		static QString lastFileDir(const QString &fallback);
+		static void rememberPictureDir(const QString &);
+		static void rememberPdfDir(const QString &);
+		static void rememberFileDir(const QString &);
 		static QString languagesPath();
+		static QString loadedQetTranslationFile();
+		static QString loadedQtTranslationFile();
 		static QString realPath(const QString &);
 		static QString symbolicPath(const QString &);
 		static QStringList handledFileExtensions();
 		static QStringList handledFiles(const QList<QUrl> &);
 		static RecentFiles *projectsRecentFiles();
 		static RecentFiles *elementsRecentFiles();
+		static void applyDirectoryArguments(const QETArguments &);
 		
 #ifdef QET_ALLOW_OVERRIDE_CED_OPTION
 	public:
@@ -167,6 +191,64 @@ class QETApp : public QObject
 		static QFont diagramTextsItemFont(qreal = -1.0);
 		static QFont dynamicTextsItemFont(qreal = -1.0);
 		static QFont indiTextsItemFont (qreal = -1.0);
+		/**
+			@brief The font the texts of a cable (designation, type,
+			installation, location, length) are written with when the
+			cable itself asks for none and the very text has no
+			default of its own either -- what those five fall back
+			to, one and all.
+		*/
+		static QFont cableTextsFont();
+		/**
+			@brief The font one named text of a cable is written with
+			when neither the cable nor the preferences give it a font
+			of its own: its own default when he has picked one, the
+			font every one of those five shares otherwise.
+
+			Each of the five may be set apart from the others, so that
+			a length may be written smaller than the designation above
+			it, and the colours of the cores have one of theirs as
+			well. Any other name than those six -- the reference to
+			another folio -- answers with the font they all share,
+			since the preferences offer that one a default of its own
+			under Cross-references rather than here.
+			@param key the name of that text: "designation", "type",
+			"installation", "location", "length" or "cores"
+		*/
+		static QFont cableTextsFont(const QString &key);
+		/**
+			@brief Whether the preferences hold a font of their own for
+			one of those texts -- what the reset button beside its
+			font button has to know to say whether there is something
+			to take back.
+			@param key the name of that text
+		*/
+		static bool hasCableTextFont(const QString &key);
+		/**
+			@brief Give one of those texts a default font of its own,
+			so that it is written that way from now on.
+			@param key the name of that text
+			@param font what it is to be written with
+		*/
+		static void setCableTextFont(const QString &key, const QFont &font);
+		/**
+			@brief Take that font of its own away again: the text goes
+			back to following the font every one of those five shares.
+			@param key the name of that text
+		*/
+		static void clearCableTextFont(const QString &key);
+		/**
+			@brief The font the colour labels of the cores of a cable
+			are written with when the cable itself asks for none.
+		*/
+		static QFont cableCoreFont();
+		/**
+			@brief How the texts of a cable line up at the left end of
+			their line when the cable asks for nothing itself: right,
+			centred or left of where the line begins.
+		*/
+		static Qt::Alignment cableTextAlignment();
+		static void setCableTextAlignment(Qt::Alignment alignment);
 		static QETDiagramEditor *diagramEditorForFile(const QString &);
 		static QETDiagramEditor *diagramEditorAncestorOf (const QWidget *child);
 		static QList<QETDiagramEditor *> diagramEditors();
@@ -225,6 +307,13 @@ class QETApp : public QObject
 		static TitleBlockTemplatesFilesCollection *m_company_tbt_collection;
 		static TitleBlockTemplatesFilesCollection *m_custom_tbt_collection;
 		static ElementsCollectionCache *collections_cache_;
+#ifdef QET_SPACEMOUSE_SUPPORT
+			/// One per application, not per window: a physical 6-DOF device
+			/// is a single ambient input source, and motion is applied to
+			/// whichever DiagramView is currently active. See
+			/// SpaceMouseListener's class comment.
+		SpaceMouseListener *m_space_mouse_listener = nullptr;
+#endif
 		static QMap<uint, QETProject *> registered_projects_;
 		static uint next_project_id;
 		static RecentFiles *m_projects_recent_files;
@@ -243,7 +332,15 @@ class QETApp : public QObject
 		static QString m_user_company_tbt_dir;
 		static QString m_user_custom_tbt_dir;
 		static QString m_user_macros_dir;
+		
+		static QString m_interface_language;
 	
+	signals:
+			/// The text grid setting changed, see TextGrid.
+		void textGridChanged();
+			/// A kind of item was shown or hidden, see ShownKinds.
+		void shownKindsChanged();
+
 	public slots:
 		void systray(QSystemTrayIcon::ActivationReason);
 		void reduceEveryEditor();
@@ -260,6 +357,7 @@ class QETApp : public QObject
 		void setMainWindowVisible(QMainWindow *, bool);
 		void invertMainWindowVisibility(QWidget *);
 		void useSystemPalette(bool);
+		void useCustomPalette(const QColor &color);
 		void quitQET();
 		void checkRemainingWindows();
 		void openFiles(const QETArguments &);
@@ -270,6 +368,12 @@ class QETApp : public QObject
 		void openTitleBlockTemplate(const QString &);
 		void openTitleBlockTemplateFiles(const QStringList &);
 		void configureQET();
+		void configureQETMaterialsList();
+		void customizeQET(int tab = 0);
+			/// Save the settings to a file (discussion #610)
+		void exportConfiguration();
+			/// Replace the settings with a saved file, then close QElectroTech
+		void importConfiguration();
 		void aboutQET();
 		void showDiagnosticsReport();
 		void receiveMessage(int instanceId, QByteArray message);
@@ -283,11 +387,21 @@ class QETApp : public QObject
 		void setSplashScreenStep(const QString & = QString());
 		void initLanguage();
 		void initFonts();
+		void initIconTheme();
+		static void applyIconTheme(const QPalette &);
 		void initStyle();
 		void initConfiguration();
 		void initSystemTray();
 		void buildSystemTrayMenu();
 		void checkBackupFiles();
+		void reopenLastProjects();
+			/// A file was handed over by another instance during start-up
+		bool m_files_received = false;
+			/// Projects given to openFiles() while a project was read
+		QStringList m_waiting_projects;
+		void openWaitingProjects();
+		void offerBackupFiles(const QList<KAutoSaveFile *> &stale_files,
+				      const QList<WorkingCopyRecovery::LeftWorkingCopy> &working_copies);
 		void checkCrashDump();
 		void fetchWindowStats(
 			const QList<QETDiagramEditor *> &,
@@ -295,6 +409,7 @@ class QETApp : public QObject
 			const QList<QETTitleBlockTemplateEditor *> &
 		);
 		template <class T> void addWindowsListToMenu(QMenu *, const QList<T *> &);
+		void openConfigDialog(bool focus_materials_list);
 		static int projectIdFromString(const QString &);
 		static QETProject *projectFromString(const QString &);
 };

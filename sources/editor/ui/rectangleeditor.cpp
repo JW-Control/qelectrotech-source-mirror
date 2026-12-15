@@ -17,11 +17,11 @@
 */
 #include "rectangleeditor.h"
 
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../../qeticons.h"
-#include "../elementscene.h"
-#include "../graphicspart/partrectangle.h"
-#include "../styleeditor.h"
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <qeticons.h>
+#include <editor/elementscene.h>
+#include <editor/graphicspart/partrectangle.h>
+#include <editor/styleeditor.h>
 #include "ui_rectangleeditor.h"
 
 /**
@@ -170,7 +170,7 @@ void RectangleEditor::editingFinished()
 	m_locked = true;
 	
 	QUndoCommand *undo = new QUndoCommand();
-	undo->setText(tr("Modifier un rectangle"));
+	undo->setText(tr("Change a rectangle"));
 	
 	QRectF rect(editedTopLeft(), QSizeF(ui->m_width_sb->value(), ui->m_height_sb->value()));
 	if (m_part->rect() != rect)

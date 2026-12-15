@@ -17,10 +17,10 @@
 */
 #include "eseventaddline.h"
 
-#include "../UndoCommand/addpartcommand.h"
-#include "../elementscene.h"
-#include "../graphicspart/partline.h"
-#include "../ui/qetelementeditor.h"
+#include <editor/UndoCommand/addpartcommand.h>
+#include <editor/elementscene.h>
+#include <editor/graphicspart/partline.h>
+#include <editor/ui/qetelementeditor.h>
 
 #include <QGraphicsSceneMouseEvent>
 #include <QObject>
@@ -66,7 +66,7 @@ bool ESEventAddLine::mousePressEvent(QGraphicsSceneMouseEvent *event) {
 		}
 
 		//Add new line to scene
-		m_scene -> undoStack().push(new AddPartCommand(QObject::tr("ligne"), m_scene, m_line));
+		m_scene -> undoStack().push(new AddPartCommand(QObject::tr("line"), m_scene, m_line));
 
 		//Set m_line to nullptr for create new line at next mouse press
 		m_line = nullptr;

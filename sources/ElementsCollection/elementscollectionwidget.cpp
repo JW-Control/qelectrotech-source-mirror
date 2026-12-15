@@ -17,24 +17,34 @@
 */
 #include "elementscollectionwidget.h"
 
-#include "../editor/ui/qetelementeditor.h"
-#include "../elementscategoryeditor.h"
-#include "../import/edz/edzimporter.h"
-#include "../newelementwizard.h"
-#include "../qetapp.h"
-#include "../qetdiagrameditor.h"
-#include "../qeticons.h"
-#include "../qetmessagebox.h"
-#include "../qetproject.h"
+#include <editor/ui/qetelementeditor.h>
+#include <elementscategoryeditor.h>
+#include <import/edz/edzimportdialog.h>
+#include "../import/macropackage/macropackagetree.h"
+#include <newelementwizard.h>
+#include <qetapp.h>
+#include <qetdiagrameditor.h>
+#include <qeticons.h>
+#include <qetmessagebox.h>
+#include <qetproject.h>
 #include "elementcollectionitem.h"
+#include "elementpreviewdelegate.h"
 #include "elementscollectionmodel.h"
 #include "elementslocation.h"
 #include "elementstreeview.h"
 #include "fileelementcollectionitem.h"
+#include "librarylisting.h"
 #include "xmlprojectelementcollectionitem.h"
 
 #include <QCheckBox>
 #include <QDesktopServices>
+#include <QProgressDialog>
+#include <QSettings>
+#include <QShortcut>
+#include <QListView>
+#include <QStandardItemModel>
+#include <QSet>
+#include <algorithm>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -48,6 +58,32 @@
 #include <QProgressBar>
 #include <QStatusBar>
 #include <QLineEdit>
+
+namespace {
+/**
+	@brief The SearchResultsView class
+	The flat list of search results. Rows are not backed by the collection
+	model, so the drag is built here from the path each row carries, with
+	the same content and pixmap as a drag from the tree.
+*/
+class SearchResultsView : public QListView
+{
+	public:
+		using QListView::QListView;
+
+	protected:
+		void startDrag(Qt::DropActions supportedActions) override
+		{
+			const QString path =
+				currentIndex().data(Qt::UserRole + 2).toString();
+			if (path.isEmpty()) {
+				QListView::startDrag(supportedActions);
+				return;
+			}
+			ElementsTreeView::execElementDrag(this, ElementsLocation(path));
+		}
+};
+}
 
 /**
 	@brief ElementsCollectionWidget::ElementsCollectionWidget
@@ -108,6 +144,11 @@ void ElementsCollectionWidget::addProject(QETProject *project)
 }
 
 void ElementsCollectionWidget::removeProject(QETProject *project) {
+		//Before the first load and during a load, the project is also
+		//waiting to be loaded, or in the model being loaded
+	m_waiting_project.removeAll(project);
+	if (m_new_model)
+		m_new_model->removeProject(project);
 	if (m_model)
 		m_model->removeProject(project);
 }
@@ -134,9 +175,44 @@ void ElementsCollectionWidget::setCurrentLocation(
 	if (!location.exist())
 		return;
 
-	if (m_model)
-		m_tree_view->setCurrentIndex(
-					m_model->indexFromLocation(location));
+	if (!m_model)
+		return;
+	const QModelIndex index = m_model->indexFromLocation(location);
+	if (!index.isValid())
+		return;
+		//A current item inside a folded folder shows nothing: unfold
+		//the way to it and bring it into view
+	for (QModelIndex parent = index.parent() ; parent.isValid() ; parent = parent.parent())
+		m_tree_view->expand(parent);
+	m_tree_view->setCurrentIndex(index);
+	m_tree_view->scrollTo(index, QAbstractItemView::PositionAtCenter);
+}
+
+/**
+	@brief ElementsCollectionWidget::currentElementLocation
+	@return the symbol highlighted in the collections tree, or a null
+	location when it is a folder or nothing is highlighted
+*/
+ElementsLocation ElementsCollectionWidget::currentElementLocation()
+{
+	if (!m_tree_view)
+		return ElementsLocation();
+	ElementCollectionItem *eci = elementCollectionItemForIndex(m_tree_view->currentIndex());
+	if (!eci || !eci->isElement())
+		return ElementsLocation();
+	return ElementsLocation(eci->collectionPath());
+}
+
+/**
+	@brief ElementsCollectionWidget::addTemplate
+	Show a newly saved template in the templates tab, which is otherwise
+	only read when the collections are loaded or reloaded.
+	@param location : the saved .qetmak file
+*/
+void ElementsCollectionWidget::addTemplate(const ElementsLocation &location)
+{
+	if (m_macros_model && location.exist())
+		m_macros_model->addLocation(location);
 }
 
 void ElementsCollectionWidget::leaveEvent(QEvent *event)
@@ -150,30 +226,32 @@ void ElementsCollectionWidget::leaveEvent(QEvent *event)
 void ElementsCollectionWidget::setUpAction()
 {
 	m_open_dir = new QAction(QET::Icons::FolderOpen,
-				 tr("Ouvrir le dossier correspondant"), this);
+				 tr("Open the underlying folder"), this);
 	m_edit_element = new QAction(QET::Icons::ElementEdit,
-					 tr("Éditer l'élément"), this);
+					 tr("Edit element"), this);
 	m_delete_element = new QAction(QET::Icons::ElementDelete,
-					   tr("Supprimer l'élément"), this);
+					   tr("Delete element"), this);
 	m_delete_dir = new QAction(QET::Icons::FolderDelete,
-				   tr("Supprimer le dossier"), this);
+				   tr("Delete folder"), this);
 	m_reload = new QAction(QET::Icons::ViewRefresh,
-				   tr("Recharger les collections"), this);
+				   tr("Reload collections"), this);
 	m_edit_dir = new QAction(QET::Icons::FolderEdit,
-				 tr("Éditer le dossier"), this);
+				 tr("Edit folder"), this);
 	m_new_directory = new QAction(QET::Icons::FolderNew,
-					  tr("Nouveau dossier"), this);
+					  tr("New folder"), this);
 	m_new_element = new QAction(QET::Icons::ElementNew,
-					tr("Nouvel élément"), this);
+					tr("New element"), this);
 	m_import_edz = new QAction(QET::Icons::ElementNew,
-					tr("Importer une pièce EPLAN (.edz)…"), this);
+					tr("Import an EPLAN part (.edz)…"), this);
 	m_show_this_dir = new QAction(QET::Icons::FolderOnlyThis,
-					  tr("Afficher uniquement ce dossier"),
+					  tr("Show only this folder"),
 					  this);
 	m_show_all_dir = new QAction(QET::Icons::FolderShowAll,
-					 tr("Afficher tous les dossiers"), this);
+					 tr("Show All Folders"), this);
 	m_dir_propertie = new QAction(QET::Icons::FolderProperties,
-					  tr("Propriété du dossier"), this);
+					  tr("Folder properties"), this);
+	m_export_list = new QAction(QET::Icons::DocumentSpreadsheet,
+					tr("Export symbol list…"), this);
 }
 
 /**
@@ -187,7 +265,7 @@ void ElementsCollectionWidget::setUpWidget()
 	m_main_vlayout->setSpacing(2);
 
 	m_search_field = new QLineEdit(this);
-	m_search_field->setPlaceholderText(tr("Rechercher..."));
+	m_search_field->setPlaceholderText(tr("Search..."));
 	m_search_field->setClearButtonEnabled(true);
 
 	m_tree_view = new ElementsTreeView(this);
@@ -215,13 +293,51 @@ void ElementsCollectionWidget::setUpWidget()
 	m_tab_widget->setDocumentMode(true);
 	m_tab_widget->setTabPosition(QTabWidget::North);
 	m_tab_widget->addTab(m_tree_view, tr("Collections"));
-	m_tab_widget->addTab(m_macros_tree_view, tr("Modèles"));
+	m_tab_widget->addTab(m_macros_tree_view, tr("Templates"));
+		//The macro package of a manufacturer, as chosen in Part import >
+		//From a manufacturer macro package (ZIP): listed from its index, a
+		//type is only converted into the company collection when it is
+		//asked for. The collection is read again then, and the new folder
+		//shown.
+	m_package_tree = new MacroPackageTree(this);
+	m_tab_widget->addTab(m_package_tree, tr("Manufacturer packages"));
+		//only for who uses it: shown once a package was chosen in the
+		//part import (macropackage/path), hidden for everyone else
+	updatePackageTab();
+	connect(m_package_tree, &MacroPackageTree::typeLoaded, this, [this](const QString &folder, bool fresh) {
+		if (fresh) {
+			m_folder_after_loading = folder;
+			reload();
+		} else {
+			showCollectionFolder(folder);
+		}
+	});
+
+		//Flat ranked search results.
+		//The tree search hides non-matching rows, so hits stay scattered
+		//through five levels of expanded folders -- searching "diode" leaves
+		//you scrolling a tree to find them. This shows the same matches as a
+		//ranked list instead, and takes the tab widget's place while a search
+		//is active.
+	m_search_model = new QStandardItemModel(this);
+	m_search_results = new SearchResultsView(this);
+	m_search_results->setModel(m_search_model);
+		//Same dark-palette icons as the tree the list stands in for
+	m_search_results->setItemDelegate(new ElementPreviewDelegate(m_search_results));
+	m_search_results->setDragDropMode(QAbstractItemView::DragOnly);
+	m_search_results->setIconSize(QSize(50, 50));
+	m_search_results->setUniformItemSizes(false);
+	m_search_results->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+	m_search_results->setContextMenuPolicy(Qt::CustomContextMenu);
+	m_search_results->setMouseTracking(true);
+	m_search_results->hide();
 
 	m_main_vlayout->addWidget(m_search_field);
 	m_main_vlayout->addWidget(m_tab_widget);
+	m_main_vlayout->addWidget(m_search_results);
 
 	m_progress_bar = new QProgressBar(this);
-	m_progress_bar->setFormat(QObject::tr("chargement %p% (%v sur %m)"));
+	m_progress_bar->setFormat(QObject::tr("load %p% (%v on %m)"));
 	m_main_vlayout->addWidget(m_progress_bar);
 	m_progress_bar->hide();
 
@@ -264,17 +380,11 @@ void ElementsCollectionWidget::setUpConnection()
 		this, &ElementsCollectionWidget::resetShowThisDir);
 	connect(m_dir_propertie, &QAction::triggered,
 		this, &ElementsCollectionWidget::dirProperties);
+	connect(m_export_list, &QAction::triggered,
+		this, &ElementsCollectionWidget::exportList);
 
 	connect(m_tree_view, &QTreeView::doubleClicked,
-			[this](const QModelIndex &index)
-			{
-				this->m_index_at_context_menu = index ;
-				ElementCollectionItem *eci = elementCollectionItemForIndex(index);
-				if (eci && eci->collectionPath().endsWith(".qetmak")) {
-					return; // Do nothing on double click for macros
-				}
-				this->editElement();
-			});
+			[this](const QModelIndex &index) { this->activateIndex(index); });
 
 	connect(m_tree_view, &QTreeView::entered,
 		[this] (const QModelIndex &index) {
@@ -284,19 +394,58 @@ void ElementsCollectionWidget::setUpConnection()
 			qde->statusBar()->showMessage(eci->localName());
 	});
 
+		//Enter on the highlighted item does the same as a double click, so a
+		//run of elements can be placed without leaving the keyboard. Bound as
+		//a shortcut on the view rather than by reimplementing keyPressEvent,
+		//which would mean subclassing ElementsTreeView for one key.
+	for (const auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+		auto *sc = new QShortcut(QKeySequence(key), m_tree_view);
+		sc->setContext(Qt::WidgetShortcut);
+		connect(sc, &QShortcut::activated, this, [this]() {
+			this->activateIndex(m_tree_view->currentIndex());
+		});
+	}
+
+		//The flat results list carries the collection path directly, so it
+		//does not go through activateIndex() -- there is no tree index behind
+		//a row to look an ElementCollectionItem up from.
+	auto place_from_results = [this](const QModelIndex &index) {
+		const QString path = index.data(Qt::UserRole + 2).toString();
+		if (path.isEmpty()) {
+			return;
+		}
+		ElementsLocation location(path);
+		if (location.exist()) {
+			emit insertElementRequested(location);
+		}
+	};
+	connect(m_search_results, &QListView::doubleClicked, this, place_from_results);
+	for (const auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+		auto *sc = new QShortcut(QKeySequence(key), m_search_results);
+		sc->setContext(Qt::WidgetShortcut);
+		connect(sc, &QShortcut::activated, this, [this, place_from_results]() {
+			place_from_results(m_search_results->currentIndex());
+		});
+	}
+		//Down from the search field moves into the results, so the whole
+		//type-then-place run happens without touching the mouse.
+	auto *to_results = new QShortcut(QKeySequence(Qt::Key_Down), m_search_field);
+	to_results->setContext(Qt::WidgetShortcut);
+	connect(to_results, &QShortcut::activated, this, [this]() {
+		if (!m_search_results->isVisible() || !m_search_model->rowCount()) {
+			return;
+		}
+		m_search_results->setFocus();
+		if (!m_search_results->currentIndex().isValid()) {
+			m_search_results->setCurrentIndex(m_search_model->index(0, 0));
+		}
+	});
+
 	connect(m_macros_tree_view, &QTreeView::customContextMenuRequested,
 			this, &ElementsCollectionWidget::customContextMenu);
 
 	connect(m_macros_tree_view, &QTreeView::doubleClicked,
-			[this](const QModelIndex &index)
-			{
-				this->m_index_at_context_menu = index ;
-				ElementCollectionItem *eci = elementCollectionItemForIndex(index);
-				if (eci && eci->collectionPath().endsWith(".qetmak")) {
-					return; // Do nothing on double click for macros
-				}
-				this->editElement();
-			});
+			[this](const QModelIndex &index) { this->activateIndex(index); });
 
 	connect(m_macros_tree_view, &QTreeView::entered,
 		[this] (const QModelIndex &index) {
@@ -370,6 +519,9 @@ void ElementsCollectionWidget::customContextMenu(const QPoint &point)
 			m_context_menu->addAction(m_show_all_dir);
 
 		m_context_menu->addAction(m_dir_propertie);
+			//A list of the symbols and macros of a folder on disk
+		if (eci->type() == FileElementCollectionItem::Type)
+			m_context_menu->addAction(m_export_list);
 	}
 	if (add_open_dir)
 		m_context_menu->addAction(m_open_dir);
@@ -406,6 +558,60 @@ void ElementsCollectionWidget::openDir()
 }
 
 /**
+	@brief ElementsCollectionWidget::activateIndex
+	What a double click (or Enter) on @a index does.
+
+	Historically this opened the element editor, which is the slowest action
+	available on a symbol you are most likely about to place. Placing is now
+	the default and editing has moved to the context menu, where it already
+	was. The old behaviour is preserved behind a preference for anyone who
+	relies on it.
+	@param index
+*/
+void ElementsCollectionWidget::activateIndex(const QModelIndex &index)
+{
+	m_index_at_context_menu = index;
+
+	ElementCollectionItem *eci = elementCollectionItemForIndex(index);
+	if (!eci) {
+		return;
+	}
+	//Macros are placed, never edited, and were already skipped here.
+	const bool is_macro = eci->collectionPath().endsWith(".qetmak");
+
+	QSettings settings;
+	const bool insert = settings.value(
+		QStringLiteral("elementscollection/double-click-inserts"), true).toBool();
+
+	if (insert) {
+		insertCurrentElement();
+		return;
+	}
+	if (!is_macro) {
+		editElement();
+	}
+}
+
+/**
+	@brief ElementsCollectionWidget::insertCurrentElement
+	Ask for the current item to be placed on the folio.
+*/
+void ElementsCollectionWidget::insertCurrentElement()
+{
+	ElementCollectionItem *eci =
+		elementCollectionItemForIndex(m_index_at_context_menu);
+	if (!(eci && eci->isElement())) {
+		return;
+	}
+
+	ElementsLocation location(eci->collectionPath());
+	if (!location.exist()) {
+		return;
+	}
+	emit insertElementRequested(location);
+}
+
+/**
 	@brief ElementsCollectionWidget::editElement
 	Edit the element represented by the current selected item
 */
@@ -415,10 +621,19 @@ void ElementsCollectionWidget::editElement()
 
 	if ( !(eci && eci->isElement()) ) return;
 
-	// Prevent the element editor from opening for macros
-	if (eci->collectionPath().endsWith(".qetmak")) return;
+	editLocation(ElementsLocation(eci->collectionPath()));
+}
 
-	ElementsLocation location(eci->collectionPath());
+/**
+	@brief ElementsCollectionWidget::editLocation
+	Open the element editor on @a location. Macros have no editor and are
+	ignored.
+	@param location
+*/
+void ElementsCollectionWidget::editLocation(const ElementsLocation &location)
+{
+	// Prevent the element editor from opening for macros
+	if (!location.exist() || location.path().endsWith(".qetmak")) return;
 
 	QETApp *app = QETApp::instance();
 	app->openElementLocations(QList<ElementsLocation>() << location);
@@ -454,8 +669,8 @@ void ElementsCollectionWidget::deleteElement()
 
 	if (QET::QetMessageBox::question(
 		this,
-		tr("Supprimer l'élément ?", "message box title"),
-		tr("Êtes-vous sûr  de vouloir supprimer cet élément ?\n",
+		tr("Delete element?", "message box title"),
+		tr("Do you really wish to delete this element ?\n",
 		   "message box content"),
 		QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes)
 	{
@@ -471,9 +686,9 @@ void ElementsCollectionWidget::deleteElement()
 		{
 			QET::QetMessageBox::warning(
 				this,
-				tr("Suppression de l'élément",
+				tr("Deleting element",
 				   "message box title"),
-				tr("La suppression de l'élément a échoué.",
+				tr("Deleting element failed.",
 				   "message box content"));
 		}
 	}
@@ -500,9 +715,9 @@ void ElementsCollectionWidget::deleteDirectory()
 
 	if (QET::QetMessageBox::question(
 		this,
-		tr("Supprimer le dossier?", "message box title"),
-		tr("Êtes-vous sûr  de vouloir supprimer le dossier ?\n"
-		"Tout les éléments et les dossier contenus dans ce dossier seront supprimés.",
+		tr("Deleting folder?", "message box title"),
+		tr("Are you sure you want to delete the folder?\n"
+		"All the elements and contents file in this folder will be deleted.",
 		"message box content"),
 		QMessageBox::Yes | QMessageBox::No) == QMessageBox::Yes)
 	{
@@ -518,9 +733,9 @@ void ElementsCollectionWidget::deleteDirectory()
 		{
 			QET::QetMessageBox::warning(
 				this,
-				tr("Suppression du dossier",
+				tr("Folder Delete",
 				   "message box title"),
-				tr("La suppression du dossier a échoué.",
+				tr("Folder deletion failed.",
 				   "message box content"));
 		}
 	}
@@ -620,41 +835,37 @@ void ElementsCollectionWidget::newElement()
 bool ElementsCollectionWidget::confirmEdzImportTerms()
 {
 	QDialog dialog(this);
-	dialog.setWindowTitle(tr("Avertissement — Importation d'un fichier EPLAN (.edz)"));
+	dialog.setWindowTitle(tr("Warning — Importing an EPLAN file (.edz)"));
 
 	QLabel *text = new QLabel(
-		tr("Le format .edz peut provenir de deux sources différentes :\n"
-		   "\n"
-		   "• Le portail EPLAN Data Portal (dataportal.eplan.com), soumis "
-		   "aux conditions d'utilisation de l'environnement EPLAN Cloud ;\n"
-		   "• Le site d'un fabricant de composants (ou d'un distributeur) "
-		   "qui met ses fichiers .edz à disposition directement, selon ses "
-		   "propres conditions.\n"
-		   "\n"
-		   "QElectroTech ne peut pas déterminer automatiquement l'origine "
-		   "du fichier que vous importez, ni les conditions qui s'y "
-		   "appliquent.\n"
-		   "\n"
-		   "En important ce fichier, vous confirmez que :\n"
-		   "\n"
-		   "• vous connaissez son origine et êtes autorisé à l'utiliser "
-		   "dans ce contexte, au regard des conditions applicables à cette "
-		   "source ;\n"
-		   "• cette importation est effectuée à vos propres risques et "
-		   "responsabilité ;\n"
-		   "• ni QElectroTech, ni ses mainteneurs, ni ses contributeurs ne "
-		   "peuvent être tenus responsables d'une utilisation non conforme "
-		   "de ces données."),
+		tr("The .edz file format can come from two different sources:\n"
+		   "• The EPLAN Data Portal (dataportal.eplan.com), which is "
+		   "subject to the terms of use for the EPLAN Cloud environment;\n"
+		   "• A component manufacturer’s (or distributor’s) website, which "
+		   "makes its .edz files available directly, subject to its own "
+		   "terms and conditions.\n"
+		   "QElectroTech cannot automatically determine the origin of the "
+		   "file you are importing, nor the terms and conditions that apply "
+		   "to it.\n"
+		   "By importing this file, you confirm that:\n"
+		   "• you are aware of its source and are authorised to use it in "
+		   "this context, in accordance with the terms and conditions "
+		   "applicable to that source;\n"
+		   "• this import is carried out at your own risk and "
+		   "responsibility;\n"
+		   "• neither QElectroTech, nor its maintainers, nor its "
+		   "contributors can be held liable for any unauthorised use of "
+		   "this data."),
 		&dialog);
 	text->setWordWrap(true);
 
 	QCheckBox *accept_box = new QCheckBox(
-		tr("J'ai lu et j'accepte ces conditions."), &dialog);
+		tr("I have read and accept these terms and conditions."), &dialog);
 
 	QDialogButtonBox *buttons = new QDialogButtonBox(
 		QDialogButtonBox::Cancel, &dialog);
 	QPushButton *import_button = buttons->addButton(
-		tr("Importer"), QDialogButtonBox::AcceptRole);
+		tr("Import"), QDialogButtonBox::AcceptRole);
 	import_button->setDefault(true);
 	import_button->setEnabled(false);
 
@@ -694,23 +905,22 @@ void ElementsCollectionWidget::importEdz()
 		return;
 	}
 
-	const QString edz_path = QFileDialog::getOpenFileName(
-		this, tr("Importer une pièce EPLAN"), QString(),
-		tr("Pièces EPLAN (*.edz)"));
-	if (edz_path.isEmpty()) {
+	const QStringList edz_paths = QFileDialog::getOpenFileNames(
+		this, tr("Import EPLAN parts"), QETApp::lastFileDir(QString()),
+		tr("EPLAN parts (*.edz)"));
+	if (edz_paths.isEmpty()) {
 		return;
 	}
+	QETApp::rememberFileDir(edz_paths.first());
 
-	EdzImporter importer;
-	if (!importer.importToDirectory(edz_path, feci->fileSystemPath())) {
-		QET::QetMessageBox::critical(
-			this, tr("Import EPLAN"),
-			tr("Impossible d'importer cette pièce :\n%1")
-				.arg(importer.errorString()));
-		return;
+		//Parts, representations and pictures are chosen in the dialog,
+		//which shows a preview and writes a report
+	EdzImportDialog dialog(feci->fileSystemPath(), this);
+	dialog.addFiles(edz_paths);
+	if (dialog.exec() == QDialog::Accepted
+		|| !dialog.writtenPaths().isEmpty()) {
+		reload();
 	}
-
-	reload();
 }
 
 /**
@@ -725,7 +935,10 @@ void ElementsCollectionWidget::showThisDir()
 		ElementCollectionItem *eci =
 				elementCollectionItemForIndex(m_showed_index);
 		if (eci)
+		{
 			eci->setBackground(QBrush());
+			eci->setForeground(QBrush());
+		}
 	}
 
 	m_showed_index = m_index_at_context_menu;
@@ -736,7 +949,11 @@ void ElementsCollectionWidget::showThisDir()
 		ElementCollectionItem *eci =
 				elementCollectionItemForIndex(m_showed_index);
 		if (eci)
+		{
+			// Amber under black, whatever the palette's text color.
 			eci->setBackground(QBrush(QColor(255, 204, 0, 255)));
+			eci->setForeground(QBrush(Qt::black));
+		}
 		search();
 	}
 	else
@@ -755,11 +972,80 @@ void ElementsCollectionWidget::resetShowThisDir()
 		ElementCollectionItem *eci = elementCollectionItemForIndex(
 					m_showed_index);
 		if (eci)
+		{
 			eci->setBackground(QBrush());
+			eci->setForeground(QBrush());
+		}
 	}
 
 	m_showed_index = QModelIndex();
 	search();
+}
+
+/**
+	@brief ElementsCollectionWidget::exportList
+	Writes a CSV of the symbols and macros of the folder at the context
+	menu and its sub-folders: name, folder, terminal names, class letter
+	(#1878 A8)
+*/
+void ElementsCollectionWidget::exportList()
+{
+	ElementCollectionItem *eci =
+		elementCollectionItemForIndex(m_index_at_context_menu);
+	if (!eci || !eci->isDir() || eci->type() != FileElementCollectionItem::Type)
+		return;
+	const QString folder =
+		static_cast<FileElementCollectionItem *>(eci)->fileSystemPath();
+
+		//A folder name may hold what a file name cannot
+	QString name = eci->localName();
+	name.replace(QRegularExpression(QStringLiteral("[/\\\\:*?\"<>|]")),
+				 QStringLiteral("_"));
+	const QString file_name = QFileDialog::getSaveFileName(
+				this, tr("Export symbol list"),
+				QDir(QETApp::documentDir()).filePath(
+					tr("symbols") % QLatin1Char('_') % name
+					% QStringLiteral(".csv")),
+				tr("CSV files (*.csv)"));
+	if (file_name.isEmpty())
+		return;
+
+		//The whole collection is thousands of files: a few seconds
+	QProgressDialog progress(tr("Reading the symbols…"), tr("Cancel"),
+							 0, 0, this);
+	progress.setWindowTitle(tr("Export symbol list"));
+	progress.setWindowModality(Qt::WindowModal);
+	progress.setMinimumDuration(500);
+	bool cancelled = false;
+	const QList<LibraryListing::Row> rows = LibraryListing().scan(folder,
+			[&progress, &cancelled](int done, int total) {
+		progress.setMaximum(total);
+		progress.setValue(done);
+		cancelled = progress.wasCanceled();
+		return !cancelled;
+	});
+	progress.reset();
+	if (cancelled)
+		return;
+
+	QString error;
+	if (!LibraryListing::write(rows, file_name, &error)) {
+		QMessageBox::critical(
+			this, tr("Export symbol list"),
+			tr("Unable to write %1:\n%2").arg(file_name, error));
+		return;
+	}
+	int macros = 0, unreadable = 0;
+	for (const auto &row : rows) {
+		if (row.macro) ++macros;
+		if (!row.error.isEmpty()) ++unreadable;
+	}
+	QMessageBox::information(
+		this, tr("Export symbol list"),
+		tr("Symbols: %1, macros: %2, files that could not be read: %3.\n"
+		   "Written to %4")
+			.arg(int(rows.size()) - macros).arg(macros).arg(unreadable)
+			.arg(file_name));
 }
 
 /**
@@ -775,23 +1061,23 @@ void ElementsCollectionWidget::dirProperties()
 	{
 		QString filePath;
 		if (eci->type() == FileElementCollectionItem::Type) {
-			filePath = tr("Chemin dans le système de fichiers :  %1")
+			filePath = tr("Path in the file system :  %1")
 						   .arg(
 							   static_cast<FileElementCollectionItem*>(eci)
 								   ->fileSystemPath());
 		}
 		QString out =
-			tr("Le dossier %1 contient").arg(eci->localName()) % " "
-			% tr("%n élément(s), répartie(s)", "", eci->elementsChild().size())
+			tr("the folder %1 contains").arg(eci->localName()) % " "
+			% tr("%n elements, spread", "", eci->elementsChild().size())
 			% " "
-			% tr("dans %n dossier(s).", "", eci->directoriesChild().size())
+			% tr("across %n folders.", "", eci->directoriesChild().size())
 			% "\n\n"
-			% tr("Chemin de la collection :  %1").arg(eci->collectionPath())
+			% tr("Path of collection :  %1").arg(eci->collectionPath())
 			% "\n" % filePath;
 		qInfo() << out;
 		QMessageBox::information(
 			this,
-			tr("Propriété du dossier %1").arg(eci->localName()),
+			tr("Property of the folder %1").arg(eci->localName()),
 			out);
 	}
 }
@@ -799,6 +1085,21 @@ void ElementsCollectionWidget::dirProperties()
 /**
 	@brief ElementsCollectionWidget::reload, the displayed collections.
 */
+/**
+	@brief ElementsCollectionWidget::updatePackageTab
+	Show the "Manufacturer packages" tab only when a macro package was
+	chosen in Part import > From a manufacturer macro package (the setting
+	macropackage/path); without one it would be an empty tab for everyone.
+*/
+void ElementsCollectionWidget::updatePackageTab()
+{
+	if (!m_tab_widget || !m_package_tree) return;
+	const int index = m_tab_widget->indexOf(m_package_tree);
+	if (index < 0) return;
+	const bool used = !QSettings().value(QStringLiteral("macropackage/path")).toString().isEmpty();
+	m_tab_widget->setTabVisible(index, used);
+}
+
 void ElementsCollectionWidget::reload()
 {
 	m_loading_timer.reset(new QElapsedTimer());
@@ -813,7 +1114,7 @@ void ElementsCollectionWidget::reload()
 	// Force to repaint now,
 	// else tree view will be not disabled immediately
 	m_tree_view->repaint();
-	m_progress_bar->setFormat(QObject::tr("chargement %p% (%v sur %m)"));
+	m_progress_bar->setFormat(QObject::tr("load %p% (%v on %m)"));
 	
 	QList <QETProject *> project_list;
 	project_list.append(m_waiting_project);
@@ -871,6 +1172,11 @@ void ElementsCollectionWidget::loadingFinished()
 
 	m_progress_bar->hide();
 	m_tree_view->setEnabled(true);
+	if (!m_folder_after_loading.isEmpty()) {
+		const QString folder = m_folder_after_loading;
+		m_folder_after_loading.clear();
+		showCollectionFolder(folder);
+	}
 
 	if (m_loading_timer) {
 		qInfo()<<"Elements collection finished to be loaded in" << m_loading_timer->elapsed()/1000.0 << "seconds";
@@ -879,6 +1185,24 @@ void ElementsCollectionWidget::loadingFinished()
 	else {
 		qInfo()<<"Elements collection finished to be loaded";
 	}
+}
+
+/**
+	@brief ElementsCollectionWidget::showCollectionFolder
+	Go to the collections tab and open @p folder there, a folder of one
+	of the file collections.
+*/
+void ElementsCollectionWidget::showCollectionFolder(const QString &folder)
+{
+	if (!m_model) return;
+	const ElementsLocation location(folder);
+	if (!location.exist()) return;
+	const QModelIndex index = m_model->indexFromLocation(location);
+	if (!index.isValid()) return;
+	m_tab_widget->setCurrentWidget(m_tree_view);
+	m_tree_view->setCurrentIndex(index);
+	m_tree_view->expand(index);
+	m_tree_view->scrollTo(index, QAbstractItemView::PositionAtTop);
 }
 
 /**
@@ -922,6 +1246,7 @@ void ElementsCollectionWidget::search()
 		//Reset the search
 	if (text.isEmpty())
 	{
+		clearFlatResults();
 		QModelIndex current_index = m_tree_view->currentIndex();
 		m_tree_view->reset();
 
@@ -948,10 +1273,20 @@ void ElementsCollectionWidget::search()
 		return;
 	}
 
+	QSettings settings;
+	if (settings.value(QStringLiteral("elementscollection/search-flat-list"),
+					   true).toBool())
+	{
+		showFlatResults(rankedSearch(text, m_showed_index));
+		return;
+	}
+
+		//Tree search: hide what does not match, expand what does.
+	clearFlatResults();
 	hideCollection(true);
 	const QStringList text_list = text.split("+", Qt::SkipEmptyParts);
 	QModelIndexList match_index;
-	for (QString txt : text_list) {
+	for (const QString &txt : text_list) {
 		match_index << m_model->match(m_showed_index.isValid()
 						  ? m_model->index(0,0,m_showed_index)
 						  : m_model->index(0,0),
@@ -962,8 +1297,155 @@ void ElementsCollectionWidget::search()
 						  | Qt::MatchRecursive);
 	}
 
-	for(QModelIndex index : match_index)
+	for (const QModelIndex &index : std::as_const(match_index))
 		showAndExpandItem(index);
+}
+
+/**
+	@brief ElementsCollectionWidget::rankedSearch
+	Run the collection search for @a text and return the element hits, best
+	first. The hits carry no model index, so a list that is not backed by the
+	collection model can show them too.
+	@param text : search text, "+" separating terms
+	@param within : restrict the search to this item's children, or the
+	whole collection when invalid
+	@return ranked hits, best first
+*/
+QVector<ElementSearchHit> ElementsCollectionWidget::rankedSearch(
+		const QString &text,
+		const QModelIndex &within)
+{
+	QVector<ElementSearchHit> hits;
+	if (!m_model || text.size() < 3) {
+		return hits;
+	}
+
+	const QStringList terms = text.split("+", Qt::SkipEmptyParts);
+	QModelIndexList matches;
+	for (const QString &term : terms) {
+		matches << m_model->match(within.isValid()
+					  ? m_model->index(0, 0, within)
+					  : m_model->index(0, 0),
+					  Qt::UserRole+1,
+					  QVariant(term),
+					  -1,
+					  Qt::MatchContains
+					  | Qt::MatchRecursive);
+	}
+
+	const QString needle = terms.value(0).toLower();
+	QVector<QPair<int, ElementSearchHit>> scored;
+	QSet<QString> seen;
+
+	for (const QModelIndex &index : std::as_const(matches))
+	{
+		ElementCollectionItem *eci = elementCollectionItemForIndex(index);
+		if (!(eci && eci->isElement())) {
+			continue;
+		}
+		const QString path = eci->collectionPath();
+			//match() is run once per "+"-separated term, so the same element
+			//can arrive several times.
+		if (path.isEmpty() || seen.contains(path)) {
+			continue;
+		}
+		seen.insert(path);
+
+		ElementSearchHit hit;
+		hit.path = path;
+		hit.name = index.data(Qt::DisplayRole).toString();
+		hit.icon = qvariant_cast<QIcon>(index.data(Qt::DecorationRole));
+			//Where it lives, so two similarly-named symbols are tellable apart
+		QStringList parts;
+		for (QModelIndex p = index.parent(); p.isValid(); p = p.parent()) {
+			parts.prepend(p.data(Qt::DisplayRole).toString());
+		}
+		hit.folder = parts.join(QStringLiteral(" / "));
+
+		const QString hay = index.data(Qt::UserRole + 1).toString().toLower();
+		scored.append({rankMatch(needle, hit.name, hay), hit});
+	}
+
+	std::stable_sort(scored.begin(), scored.end(),
+			 [](const QPair<int, ElementSearchHit> &a,
+			    const QPair<int, ElementSearchHit> &b) {
+				 return a.first > b.first;
+			 });
+	hits.reserve(scored.size());
+	for (const auto &p : std::as_const(scored)) {
+		hits.append(p.second);
+	}
+	return hits;
+}
+
+/**
+	@brief ElementsCollectionWidget::rankMatch
+	Score a hit so the list can be ordered by how well it matches.
+
+	The tree search treats every hit equally, which is fine when they stay in
+	place but useless in a ranked list: typing "diode" should not put an
+	element whose *description* mentions diodes above one actually called
+	"Diode". Name beats element-info field, earlier beats later, shorter beats
+	longer.
+	@param needle : lower-cased search text
+	@param name : the element's display name
+	@param haystack : the full indexed string (name + every info field)
+	@return a score, higher is better
+*/
+int ElementsCollectionWidget::rankMatch(const QString &needle,
+					const QString &name,
+					const QString &haystack)
+{
+	const QString n = name.toLower();
+	int score = 0;
+
+	if (n == needle) {
+		score = 1000;
+	} else if (n.startsWith(needle)) {
+		score = 800;
+	} else if (n.contains(needle)) {
+		score = 600 - qMin(n.indexOf(needle), 99);
+	} else if (haystack.contains(needle)) {
+			//Matched only on an info field -- manufacturer, reference,
+			//description. Still a real hit, just a weaker one.
+		score = 300;
+	}
+		//Among equally-placed hits prefer the shorter name: "Diode" over
+		//"Diode Zener bidirectional".
+	return score - qMin(n.size(), 99);
+}
+
+/**
+	@brief ElementsCollectionWidget::showFlatResults
+	Replace the tree with a flat list of @a hits, in the order given.
+	@param hits : from rankedSearch()
+*/
+void ElementsCollectionWidget::showFlatResults(const QVector<ElementSearchHit> &hits)
+{
+	m_search_model->clear();
+
+	for (const ElementSearchHit &hit : hits)
+	{
+		auto *item = new QStandardItem(hit.icon, hit.name);
+		item->setEditable(false);
+		item->setToolTip(hit.folder);
+		item->setData(hit.path, Qt::UserRole + 2);
+		m_search_model->appendRow(item);
+	}
+
+	m_tab_widget->hide();
+	m_search_results->show();
+}
+
+/**
+	@brief ElementsCollectionWidget::clearFlatResults
+	Put the tree back when the search field is emptied.
+*/
+void ElementsCollectionWidget::clearFlatResults()
+{
+	m_search_model->clear();
+	m_search_results->hide();
+	m_tab_widget->show();
 }
 
 /**

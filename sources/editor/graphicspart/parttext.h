@@ -17,7 +17,7 @@
 */
 #ifndef PART_TEXT_H
 #define PART_TEXT_H
-#include "../../qetapp.h"
+#include <qetapp.h>
 #include "customelementpart.h"
 
 #include <QtWidgets>
@@ -50,6 +50,10 @@ class PartText : public QGraphicsTextItem, public CustomElementPart {
 	private:
 		PartText(const PartText &);
 
+	public:
+		QUuid uuid() const {return m_uuid;}
+		void setNewUuid() {m_uuid = QUuid::createUuid();}
+
 		// methods
 	public:
 		enum { Type = UserType + 1107 };
@@ -59,13 +63,13 @@ class PartText : public QGraphicsTextItem, public CustomElementPart {
 			@return the QGraphicsItem type
 		*/
 		int type() const override { return Type; }
-		QString name() const override { return(QObject::tr("texte", "element part name")); }
+		QString name() const override { return(QObject::tr("text", "element part name")); }
 		QString xmlName() const override { return(QString("text")); }
 		void fromXml(const QDomElement &) override;
 		const QDomElement toXml(QDomDocument &) const override;
 		void setRotation(qreal angle);
-		void mirror();
-		void flip();
+		void mirror(qreal axis_x = 0);
+		void flip(qreal axis_y = 0);
 		bool isUseless() const override;
 		QRectF sceneGeometricRect() const override;
 		void startUserTransformation(const QRectF &) override;
@@ -100,10 +104,12 @@ class PartText : public QGraphicsTextItem, public CustomElementPart {
 		QRectF boundingRect() const override;
 
 	private:
+		QUuid m_uuid = QUuid::createUuid();
 		QPointF margin() const;
 		void applyLineAlignment();
 		void prepareAlignment();
 		void finishAlignment();
+		QPointF anchorOffset() const;
 		QString previous_text;
 		qreal real_font_size_;
 		QPointF saved_point_;
@@ -112,5 +118,8 @@ class PartText : public QGraphicsTextItem, public CustomElementPart {
 		QPointF m_origin_pos;
 		Qt::Alignment m_alignment = (Qt::AlignTop | Qt::AlignLeft);
 		QRectF m_alignment_rect;
+			/// x/y in the .elmt are the aligned point, not the
+			/// baseline-left (anchor="alignment", #1251)
+		bool m_anchor_to_alignment = false;
 };
 #endif

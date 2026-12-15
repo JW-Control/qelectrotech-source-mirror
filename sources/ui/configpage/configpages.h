@@ -18,11 +18,14 @@
 #ifndef CONFIG_PAGES_H
 #define CONFIG_PAGES_H
 #include "configpage.h"
-#include "../projectpropertiesdialog.h"
-#include "../titleblockpropertieswidget.h"
+#include <ui/projectpropertiesdialog.h>
+#include <ui/titleblockpropertieswidget.h>
+#include <autoNum/numerotationcontext.h>
 
 #include <QDialog>
 #include <QtWidgets>
+
+#include <optional>
 class BorderPropertiesWidget;
 class ConductorPropertiesWidget;
 class TitleBlockPropertiesWidget;
@@ -30,8 +33,10 @@ class ExportPropertiesWidget;
 class ReportPropertieWidget;
 class XRefPropertiesWidget;
 class GuidesPropertiesWidget;
+class PotentialTypesWidget;
 class QETProject;
 class TitleBlockProperties;
+class SelectAutonumW;
 
 /**
 	@brief The NewDiagramPage class
@@ -48,9 +53,12 @@ class NewDiagramPage : public ConfigPage {
 	~NewDiagramPage() override;
 	private:
 	NewDiagramPage(const NewDiagramPage &);
+	bool eventFilter(QObject *obj, QEvent *event) override;
 public slots:
 	void changeToAutoFolioTab();
 	void setFolioAutonum(QString);
+	void setPaperPxPerMm(qreal px_per_mm);
+	void setDrawingStandard(const QString &name);
 	void saveCurrentTbp();
 	void loadSavedTbp();
 
@@ -68,11 +76,47 @@ public slots:
 	BorderPropertiesWidget     *bpw;       ///< Widget to edit default diagram dimensions
 	TitleBlockPropertiesWidget *ipw;       ///< Widget to edit default title block properties
 	ConductorPropertiesWidget  *m_cpw;     ///< Widget to edit default conductor properties
+		/// The drawing standard picked in the dialog, if one was: IEC
+		/// (true) or another (false), for the folios' own defaults
+	std::optional<bool> m_standard_picked;
 	ReportPropertieWidget      *rpw;       ///< Widget to edit default report label
 	XRefPropertiesWidget       *xrefpw;    ///< Widget to edit default xref properties
+	PotentialTypesWidget       *m_ptw = nullptr; ///< Widget to edit the potential types
 	GuidesPropertiesWidget     *m_gpw;     ///< Widget to edit guides
+		//How a new project's terminals draw their label, the application's
+		//default (Configure QElectroTech > New project). Per project it is
+		//a project property (project properties > General), so these are
+		//only built for the application's defaults, without a project.
+	QGroupBox                 *m_terminal_label_gb = nullptr;
+	QRadioButton              *m_terminal_label_combined_rb = nullptr;
+	QRadioButton              *m_terminal_label_split_rb = nullptr;
+	QLabel                    *m_terminal_label_help = nullptr;
 	TitleBlockProperties       savedTbp;   ///< Used to save current TBP and retrieve later
+	QTabWidget                *m_tab_widget;     ///< Main tab widget (stored for later access)
 
+	// auto-numbering tab data
+	struct AutoNumTab {
+		SelectAutonumW            *widget = nullptr;
+		QHash<QString, NumerotationContext> contexts;
+		QString                    prefix;
+			/// When set, this tab keeps one single rule, always saved
+			/// and read under this name: there is no visible combo box
+			/// to name a rule with (see SelectAutonumW::
+			/// setSingleRuleMode). The cable numbering works that way.
+		QString                    fixed_name;
+	};
+	AutoNumTab m_autonum_conductor;
+	AutoNumTab m_autonum_element;
+	AutoNumTab m_autonum_folio;
+	AutoNumTab m_autonum_cable;
+
+	void initAutoNumTab(AutoNumTab &tab, SelectAutonumW *w, const QString &prefix);
+	void loadAutoNumTab(AutoNumTab &tab, QSettings &settings);
+	void saveAutoNumContext(AutoNumTab &tab);
+	void removeAutoNumContext(AutoNumTab &tab);
+	void persistAutonumSettings();
+
+	static bool isPlaceholder(QComboBox *combo, const QString &name);
 };
 
 /**

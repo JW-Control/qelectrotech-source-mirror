@@ -17,14 +17,14 @@
 */
 #include "partplctable.h"
 
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../../qetapp.h"
-#include "../../QetGraphicsItemModeler/qetgraphicshandleritem.h"
-#include "../../QetGraphicsItemModeler/qetgraphicshandlerutility.h"
-#include "../../properties/elementdata.h"
-#include "../elementscene.h"
-#include "../editorcommands.h"
-#include "../ui/qetelementeditor.h"
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <qetapp.h>
+#include <QetGraphicsItemModeler/qetgraphicshandleritem.h>
+#include <QetGraphicsItemModeler/qetgraphicshandlerutility.h>
+#include <properties/elementdata.h>
+#include <editor/elementscene.h>
+#include <editor/editorcommands.h>
+#include <editor/ui/qetelementeditor.h>
 
 #include <QPen>
 #include <algorithm>
@@ -186,7 +186,7 @@ void PartPlcTable::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
 		// Draw placeholder
 		painter->setBrush(QColor(255, 255, 200));
 		painter->drawRect(m_rect);
-		painter->drawText(m_rect, Qt::AlignCenter, QObject::tr("Table PLC"));
+		painter->drawText(m_rect, Qt::AlignCenter, QObject::tr("PLC Table"));
 		return;
 	}
 
@@ -194,7 +194,7 @@ void PartPlcTable::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
 	if (plc_data.ios.isEmpty()) {
 		painter->setBrush(QColor(255, 255, 200));
 		painter->drawRect(m_rect);
-		painter->drawText(m_rect, Qt::AlignCenter, QObject::tr("Table PLC (vide)"));
+		painter->drawText(m_rect, Qt::AlignCenter, QObject::tr("PLC table (empty)"));
 		return;
 	}
 
@@ -207,10 +207,10 @@ void PartPlcTable::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
 
 	QMap<int, QString> headers;
 	headers[COL_TYPE]     = QObject::tr("Type");
-	headers[COL_ADDRESS]  = QObject::tr("Adresse");
-	headers[COL_FUNCTION] = QObject::tr("Fonction");
-	headers[COL_COMMENT]  = QObject::tr("Commentaire");
-	headers[COL_CROSSREF] = QObject::tr("Réf. croisée");
+	headers[COL_ADDRESS]  = QObject::tr("Address");
+	headers[COL_FUNCTION] = QObject::tr("Function");
+	headers[COL_COMMENT]  = QObject::tr("Annotation");
+	headers[COL_CROSSREF] = QObject::tr("Cross-reference");
 
 	// Override with custom column names if set
 	if (!plc_data.columnNames.isEmpty()) {
@@ -370,8 +370,13 @@ void PartPlcTable::paint(QPainter *painter, const QStyleOptionGraphicsItem *opti
 const QDomElement PartPlcTable::toXml(QDomDocument &xml_document) const
 {
 	QDomElement xml_element = xml_document.createElement("plc_table");
-	qreal x = qRound(m_rect.x() * 100.0) / 100.0;
-	qreal y = qRound(m_rect.y() * 100.0) / 100.0;
+		//The move of this part lives in pos(), not in m_rect (which always
+		//starts at the item origin), so the scene coordinates must be written
+		//here, exactly like every other part does (see PartRectangle::toXml).
+		//Otherwise the position is silently reset to (0, 0) on the next load.
+	const QPointF top_left = mapToScene(m_rect.topLeft());
+	qreal x = qRound(top_left.x() * 100.0) / 100.0;
+	qreal y = qRound(top_left.y() * 100.0) / 100.0;
 
 	xml_element.setAttribute("x", QString::number(x));
 	xml_element.setAttribute("y", QString::number(y));
@@ -663,7 +668,7 @@ void PartPlcTable::handlerMouseReleaseEvent(QetGraphicsHandlerItem *qghi, QGraph
 	Q_UNUSED(qghi)
 	Q_UNUSED(event)
 
-	QUndoCommand *undo = new QUndoCommand("Modifier une table PLC");
+	QUndoCommand *undo = new QUndoCommand(tr("Change a PLC table"));
 	if (m_old_rect != m_rect) {
 		QPropertyUndoCommand *u = new QPropertyUndoCommand(this, "rect", QVariant(m_old_rect.normalized()), QVariant(m_rect.normalized()), undo);
 		u->setAnimated(true, false);

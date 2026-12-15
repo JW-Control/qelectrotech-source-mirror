@@ -19,6 +19,7 @@
 #include "ui_namelistdialog.h"
 #include "namelistwidget.h"
 
+#include <qet.h>
 #include <QPushButton>
 #include <QMessageBox>
 
@@ -27,6 +28,7 @@ NameListDialog::NameListDialog(QWidget *parent) :
 	ui(new Ui::NameListDialog)
 {
 	ui->setupUi(this);
+	QET::trackDialogGeometry(this);
 
 	m_namelist_widget = new NameListWidget(this);
 	ui->m_main_layout->insertWidget(1, m_namelist_widget);
@@ -66,5 +68,5 @@ void NameListDialog::setHelpText(const QString &text)
 
 void NameListDialog::showHelpDialog()
 {
-	QMessageBox::information(this, tr("Variables de cartouche"), m_help_text);
+	QMessageBox::information(this, tr("Title block variables"), m_help_text);
 }

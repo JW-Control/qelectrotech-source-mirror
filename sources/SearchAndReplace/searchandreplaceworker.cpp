@@ -16,16 +16,16 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "searchandreplaceworker.h"
-#include "../qetproject.h"
-#include "../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../diagram.h"
-#include "../diagramcommands.h"
-#include "../qetapp.h"
-#include "../qetgraphicsitem/element.h"
-#include "../qetgraphicsitem/independenttextitem.h"
-#include "../qetinformation.h"
-#include "../undocommand/changeelementinformationcommand.h"
-#include "../undocommand/changetitleblockcommand.h"
+#include <qetproject.h>
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <diagram.h>
+#include <diagramcommands.h>
+#include <qetapp.h>
+#include <qetgraphicsitem/element.h>
+#include <qetgraphicsitem/independenttextitem.h>
+#include <qetinformation.h>
+#include <undocommand/changeelementinformationcommand.h>
+#include <undocommand/changetitleblockcommand.h>
 
 SearchAndReplaceWorker::SearchAndReplaceWorker()
 {
@@ -53,7 +53,7 @@ void SearchAndReplaceWorker::replaceDiagram(QList<Diagram *> diagram_list)
 	}
 
 	QUndoStack *us = project->undoStack();
-	us->beginMacro(QObject::tr("Chercher/remplacer les propriétés de folio"));
+	us->beginMacro(QObject::tr("Find / replace sheet properties"));
 	for (Diagram *d : diagram_list)
 	{
 		TitleBlockProperties old_propertie = d->border_and_titleblock.exportTitleBlock();
@@ -76,7 +76,20 @@ void SearchAndReplaceWorker::replaceDiagram(QList<Diagram *> diagram_list)
 			}
 		}
 
-		new_properties.context.add(m_titleblock_properties.context);
+		// The replace dialog lists every custom variable of the folios
+		// (#1113), so an empty value means "leave unchanged", exactly like
+		// the fields of the main tab.
+		const DiagramContext &change = m_titleblock_properties.context;
+		for (const QString &key : change.keys()) {
+			const QString value = change.value(key).toString();
+			if (value.isEmpty()) {
+				continue;
+			}
+			new_properties.context.addValue(
+				key,
+				applyChange(new_properties.context.value(key).toString(),
+					    value));
+		}
 
 		if (old_propertie != new_properties) {
 			project->undoStack()->push(new ChangeTitleBlockCommand(d, old_propertie, new_properties));
@@ -117,7 +130,7 @@ void SearchAndReplaceWorker::replaceElement(QList<Element *> list)
 		}
 	}
 
-	project_->undoStack()->beginMacro(QObject::tr("Chercher/remplacer les propriétés d'éléments."));
+	project_->undoStack()->beginMacro(QObject::tr("Find / replace element properties."));
 	for (Element *elmt : list)
 	{
 			//We apply change only for master, slave, and terminal element.
@@ -170,7 +183,7 @@ void SearchAndReplaceWorker::replaceIndiText(QList<IndependentTextItem *> list)
 		}
 	}
 
-	project_->undoStack()->beginMacro(QObject::tr("Chercher/remplacer des textes independants"));
+	project_->undoStack()->beginMacro(QObject::tr("Search / replace independent texts"));
 	for (IndependentTextItem *text : list)
 	{
 		QString before = text->toPlainText();
@@ -210,12 +223,15 @@ void SearchAndReplaceWorker::replaceConductor(QList<Conductor *> list)
 		}
 	}
 
-	project_->undoStack()->beginMacro(QObject::tr("Chercher/remplacer les propriétés de conducteurs."));
+	project_->undoStack()->beginMacro(QObject::tr("Search / replace conductors properties."));
 	for (Conductor *c : list)
 	{
-		ConductorProperties cp = applyChange(c->properties(), m_conductor_properties);
+			//Captured before the pushes below: QPropertyUndoCommand applies
+			//on push, so reading it afterwards would give back @a cp.
+		const ConductorProperties old_properties = c->properties();
+		ConductorProperties cp = applyChange(old_properties, m_conductor_properties);
 
-		if (cp != c->properties())
+		if (cp != old_properties)
 		{
 			QSet <Conductor *> conductors_list = c->relatedPotentialConductors(true);
 			conductors_list << c;
@@ -223,7 +239,35 @@ void SearchAndReplaceWorker::replaceConductor(QList<Conductor *> list)
 			{
 				QVariant old_value, new_value;
 				old_value.setValue(cc->properties());
-				new_value.setValue(cp);
+					//The block of a global overwrite is each wire's
+					//own: a replacement reaching it from elsewhere
+					//gives it the values, never the mark and never
+					//takes its own one away
+				ConductorProperties spread = cp;
+				spread.m_block_global_overwrite =
+					cc->properties().m_block_global_overwrite;
+				new_value.setValue(spread);
+				project_->undoStack()->push(new QPropertyUndoCommand(cc, "properties", old_value, new_value));
+			}
+
+				//The other side of a function separated terminal element
+				//only receives what the separation lets through -- the
+				//voltage / protocol and the drawing of the wire -- and only
+				//when this replacement really changed one of them: the
+				//comparison is this replacement's own before / after
+				//(@a old_properties vs @a cp), never the far wire's own
+				//value, which would make every replacement overwrite it
+				//(@see Conductor::functionSeparatedConductors).
+			for (Conductor *cc : c->functionSeparatedConductors(true))
+			{
+				ConductorProperties separated_cp = cc->properties();
+				separated_cp.applyNodePropertiesChange(old_properties, cp);
+				if (separated_cp == cc->properties())
+					continue;
+
+				QVariant old_value, new_value;
+				old_value.setValue(cc->properties());
+				new_value.setValue(separated_cp);
 				project_->undoStack()->push(new QPropertyUndoCommand(cc, "properties", old_value, new_value));
 			}
 		}
@@ -297,7 +341,7 @@ void SearchAndReplaceWorker::replaceAdvanced(
 		return;
 	}
 
-	project_->undoStack()->beginMacro(QObject::tr("Rechercher / remplacer avancé"));
+	project_->undoStack()->beginMacro(QObject::tr("Search / replace advanced"));
 	if (who == 0)
 	{
 		for (Diagram *diagram : diagrams)
@@ -335,7 +379,32 @@ void SearchAndReplaceWorker::replaceAdvanced(
 				{
 					QVariant old_value, new_value;
 					old_value.setValue(c->properties());
-					new_value.setValue(new_properties);
+						//The block of a global overwrite is each
+						//wire's own, kept by an edit made elsewhere
+					ConductorProperties spread = new_properties;
+					spread.m_block_global_overwrite =
+						c->properties().m_block_global_overwrite;
+					new_value.setValue(spread);
+					project_->undoStack()->push(new QPropertyUndoCommand(c, "properties", old_value, new_value));
+				}
+
+					//The other side of a function separated terminal element
+					//only receives what the separation lets through -- the
+					//voltage / protocol and the drawing of the wire -- and
+					//only when this replacement really changed one of them:
+					//the comparison is this replacement's own before /
+					//after, never the far wire's own value (@see
+					//Conductor::functionSeparatedConductors).
+				for (Conductor *c : conductor->functionSeparatedConductors(true))
+				{
+					ConductorProperties separated_properties = c->properties();
+					separated_properties.applyNodePropertiesChange(old_properties, new_properties);
+					if (separated_properties == c->properties())
+						continue;
+
+					QVariant old_value, new_value;
+					old_value.setValue(c->properties());
+					new_value.setValue(separated_properties);
 					project_->undoStack()->push(new QPropertyUndoCommand(c, "properties", old_value, new_value));
 				}
 			}

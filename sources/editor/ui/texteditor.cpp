@@ -17,9 +17,10 @@
 */
 #include "texteditor.h"
 
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../../ui/alignmenttextdialog.h"
-#include "../graphicspart/parttext.h"
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <ui/alignmenttextdialog.h>
+#include <utils/dialogplacement.h>
+#include <editor/graphicspart/parttext.h>
 
 #include <cassert>
 
@@ -63,10 +64,7 @@ void TextEditor::updateForm()
 	m_rotation_sb -> setValue(m_text -> rotation());
 	m_size_sb -> setValue(m_text -> font().pointSize());
 	m_font_pb -> setText(m_text -> font().family());
-#ifdef BUILD_WITHOUT_KF
-#else
 	m_color_pb -> setColor(m_text -> defaultTextColor());
-#endif
 
 	setUpEditConnection();
 }
@@ -184,7 +182,7 @@ void TextEditor::setUpEditConnection()
 			PartText* partText = m_parts[i];
 			if (text_ != partText -> toPlainText()) {
 				QPropertyUndoCommand *undo = new QPropertyUndoCommand(partText, "text", partText -> toPlainText(), text_);
-				undo -> setText(tr("Modifier le contenu d'un champ texte"));
+				undo -> setText(tr("Modify the contents of a text field"));
 				undoStack().push(undo);
 			}
 		}
@@ -197,7 +195,7 @@ void TextEditor::setUpEditConnection()
 			pos.setY(partText -> pos().y());
 			if (pos != partText -> pos()) {
 				QPropertyUndoCommand *undo = new QPropertyUndoCommand(partText, "pos", partText -> pos(), pos);
-				undo -> setText(tr("Déplacer un champ texte"));
+				undo -> setText(tr("Move a text field"));
 				undo -> setAnimated(true, false);
 				undoStack().push(undo);
 			}
@@ -212,7 +210,7 @@ void TextEditor::setUpEditConnection()
 			pos.setX(partText -> pos().x());
 			if (pos != partText -> pos()) {
 				QPropertyUndoCommand *undo = new QPropertyUndoCommand(partText, "pos", partText -> pos(), pos);
-				undo -> setText(tr("Déplacer un champ texte"));
+				undo -> setText(tr("Move a text field"));
 				undo -> setAnimated(true, false);
 				undoStack().push(undo);
 			}
@@ -226,7 +224,7 @@ void TextEditor::setUpEditConnection()
 			if (m_rotation_sb -> value() != partText -> rotation()) {
 				QPropertyUndoCommand *undo = new QPropertyUndoCommand(
 					partText, "rotation", partText -> rotation(), m_rotation_sb -> value());
-				undo -> setText(tr("Pivoter un champ texte"));
+				undo -> setText(tr("Rotate a text field"));
 				undo -> setAnimated(true, false);
 				undoStack().push(undo);
 			}
@@ -241,7 +239,7 @@ void TextEditor::setUpEditConnection()
 				QFont font_ = partText -> font();
 				font_.setPointSize(m_size_sb -> value());
 				QPropertyUndoCommand *undo = new QPropertyUndoCommand(partText, "font", partText -> font(), font_);
-				undo -> setText(tr("Modifier la police d'un texte"));
+				undo -> setText(tr("Change the font of a text"));
 				undoStack().push(undo);
 			}
 		}
@@ -255,7 +253,8 @@ void TextEditor::setUpEditConnection()
 void TextEditor::on_m_font_pb_clicked()
 {
 	bool ok;
-	QFont font_ = QFontDialog::getFont(&ok, m_text -> font(), this);
+	QFont font_ = QFontDialog::getFont(&ok, m_text -> font(), this, QString(),
+									   QFontDialog::DontUseNativeDialog);
 
 	if (ok && font_ != m_text -> font()) {
 		m_size_sb -> blockSignals(true);
@@ -269,7 +268,7 @@ void TextEditor::on_m_font_pb_clicked()
 		PartText* partText = m_parts[i];
 		if (ok && font_ != partText -> font()) {
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(partText, "font", partText -> font(), font_);
-			undo -> setText(tr("Modifier la police d'un texte"));
+			undo -> setText(tr("Change the font of a text"));
 			undoStack().push(undo);
 		}
 	}
@@ -285,7 +284,7 @@ void TextEditor::on_m_color_pb_changed(const QColor &newColor) {
 		if (newColor != partText -> defaultTextColor()) {
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(
 				partText, "color", partText -> defaultTextColor(), newColor);
-			undo -> setText(tr("Modifier la couleur d'un texte"));
+			undo -> setText(tr("Change the color of a text"));
 			undoStack().push(undo);
 		}
 	  }
@@ -308,7 +307,7 @@ void TextEditor::setUpWidget(QWidget *parent)
 
 	gridLayout->addWidget(label_2, 1, 2, 1, 1);
 
-	QLabel*label_4 = new QLabel(tr("Police :"),parent);
+	QLabel*label_4 = new QLabel(tr("Font :"),parent);
 
 	gridLayout->addWidget(label_4, 2, 0, 1, 1);
 
@@ -343,11 +342,9 @@ void TextEditor::setUpWidget(QWidget *parent)
 	m_line_edit = new QLineEdit(parent);
 	m_line_edit->setObjectName(QString::fromUtf8("m_line_edit"));
 	m_line_edit->setClearButtonEnabled(true);
-	m_line_edit->setPlaceholderText(tr("Entrer votre texte ici"));
+	m_line_edit->setPlaceholderText(tr("Enter your text here"));
 
 	gridLayout->addWidget(m_line_edit, 0, 0, 1, 6);
-#ifdef BUILD_WITHOUT_KF
-#else
 	m_color_pb = new KColorButton(parent);
 	m_color_pb->setObjectName(QString::fromUtf8("m_color_pb"));
 
@@ -358,13 +355,12 @@ void TextEditor::setUpWidget(QWidget *parent)
 		&TextEditor::on_m_color_pb_changed);
 
 	gridLayout->addWidget(m_color_pb, 2, 5, 1, 1);
-#endif
 	QLabel *label_5 = new QLabel(parent);
 	label_5->setObjectName(QString::fromUtf8("label_5"));
 
 	gridLayout->addWidget(label_5, 2, 4, 1, 1);
 
-	m_font_pb = new QPushButton(tr("Couleur :"),parent);
+	m_font_pb = new QPushButton(tr("Color :"),parent);
 	connect(m_font_pb,
 		&QPushButton::pressed,
 		this,
@@ -372,25 +368,41 @@ void TextEditor::setUpWidget(QWidget *parent)
 
 	gridLayout->addWidget(m_font_pb, 2, 2, 1, 2);
 
-	QPushButton *alignment_pb = new QPushButton(tr("Alignement"), parent);
-	alignment_pb->setToolTip(tr("Point d'ancrage du texte et alignement"
-								" des lignes entre elles"));
-	connect(alignment_pb, &QPushButton::clicked, [this]() {
+	QPushButton *alignment_pb = new QPushButton(tr("Alignment"), parent);
+	alignment_pb->setToolTip(tr("ext anchor point and alignment of "
+								"lines relative to one another"));
+	connect(alignment_pb, &QPushButton::clicked, [this, alignment_pb]() {
 		if (m_text.isNull()) {
 			return;
 		}
+		QList<Qt::Alignment> old_alignments;
+		for (PartText *part_text : std::as_const(m_parts)) {
+			old_alignments << part_text->alignment();
+		}
 		AlignmentTextDialog atd(m_text->alignment(), this);
-		if (atd.exec() != QDialog::Accepted) {
+		DialogPlacement::placeBelow(&atd, alignment_pb);
+		// Each point picked shows at once. Closing the dialog makes
+		// one Undo step for each text, from where it was to the end.
+		bool picked = false;
+		connect(&atd, &AlignmentTextDialog::alignmentChanged, this,
+				[this, &picked](Qt::Alignment alignment) {
+			picked = true;
+			for (PartText *part_text : std::as_const(m_parts)) {
+				part_text->setAlignment(alignment);
+			}
+		});
+		atd.exec();
+		if (!picked) {
 			return;
 		}
 		for (int i = 0; i < m_parts.length(); i++) {
 			PartText *part_text = m_parts[i];
-			if (atd.alignment() != part_text->alignment()) {
+			if (atd.alignment() != old_alignments[i]) {
 				QPropertyUndoCommand *undo = new QPropertyUndoCommand(
 					part_text, "alignment",
-					QVariant(part_text->alignment()),
+					QVariant(old_alignments[i]),
 					QVariant(atd.alignment()));
-				undo->setText(tr("Modifier l'alignement d'un champ texte"));
+				undo->setText(tr("Modify the alignment of a text field"));
 				undoStack().push(undo);
 			}
 		}

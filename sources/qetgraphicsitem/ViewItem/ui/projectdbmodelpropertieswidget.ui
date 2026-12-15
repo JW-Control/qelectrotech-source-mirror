@@ -17,22 +17,20 @@
    <item>
     <widget class="QPushButton" name="m_edit_query_pb">
      <property name="text">
-      <string>Requête</string>
+      <string>Request</string>
      </property>
      <property name="icon">
-      <iconset resource="../../../../qelectrotech.qrc">
-       <normaloff>:/ico/16x16/edit-rename.png</normaloff>:/ico/16x16/edit-rename.png</iconset>
+      <iconset theme="edit-rename"/>
      </property>
     </widget>
    </item>
    <item>
     <widget class="QPushButton" name="m_refresh_pb">
      <property name="text">
-      <string>Recharger</string>
+      <string>Reload</string>
      </property>
      <property name="icon">
-      <iconset resource="../../../../qelectrotech.qrc">
-       <normaloff>:/ico/16x16/view-refresh.png</normaloff>:/ico/16x16/view-refresh.png</iconset>
+      <iconset theme="view-refresh"/>
      </property>
     </widget>
    </item>

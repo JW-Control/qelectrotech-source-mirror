@@ -21,8 +21,8 @@
 #include <QGraphicsItem>
 #include <QWidget>
 
-#include "../GraphicsItem/demoterminalstrip.h"
-#include "../GraphicsItem/terminalstripdrawer.h"
+#include <TerminalStrip/GraphicsItem/demoterminalstrip.h>
+#include <TerminalStrip/GraphicsItem/terminalstripdrawer.h>
 
 class TerminalStripLayoutPattern;
 
@@ -69,6 +69,10 @@ class TerminalStripLayoutEditor : public QWidget
 		explicit TerminalStripLayoutEditor(QSharedPointer<TerminalStripLayoutPattern> layout,
 										   QWidget *parent = nullptr);
 		~TerminalStripLayoutEditor();
+
+	signals:
+			//The user changed a value of the layout
+		void layoutEdited();
 
 	protected:
 		void resizeEvent(QResizeEvent *event) override;

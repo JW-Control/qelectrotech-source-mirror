@@ -18,7 +18,7 @@
 #ifndef ELEMENTINFOWIDGET_H
 #define ELEMENTINFOWIDGET_H
 
-#include "../diagramcontext.h"
+#include <diagramcontext.h>
 #include "abstractelementpropertieseditorwidget.h"
 
 #include <QWidget>
@@ -29,7 +29,9 @@ class ElementInfoPartWidget;
 class CustomElementInfoPartWidget;
 class ChangeElementInformationCommand;
 class QCheckBox;
+class QComboBox;
 class QPushButton;
+class QWidget;
 
 namespace Ui {
 	class ElementInfoWidget;
@@ -50,11 +52,14 @@ class ElementInfoWidget : public AbstractElementPropertiesEditorWidget
 
 		void setElement(Element *element) override;
 		void apply() override;
+		void reset() override;
 		QUndoCommand *associatedUndo () const override;
-		QString title() const override {return tr("Informations");}
+		QString title() const override {return tr("Information");}
 		bool setLiveEdit(bool live_edit) override;
 		void updateUi() override;
 		DiagramContext currentInfo() const;
+		static void populateSuggestions(Element *element,
+										const QList<ElementInfoPartWidget *> &widgets);
 
 
 	protected:
@@ -65,7 +70,20 @@ class ElementInfoWidget : public AbstractElementPropertiesEditorWidget
 	private:
 		void buildInterface();
 		ElementInfoPartWidget *infoPartWidgetForKey(const QString &key) const;
-		QStringList predefinedKeys() const;
+		void updateSuggestions();
+		void setupSchemeRow();
+		void setupFreezeRow();
+		void setupLabelShownRow();
+		void setupNumberRow();
+		void refreshNumberRow();
+		void updateNumberRow();
+		void numberChosen();
+		void updateFreezeRow();
+		void refreshSchemeRow();
+		void schemeChosen();
+		void openSchemePage();
+		QString chosenScheme() const;
+		QString followedScheme() const;
 
 	private slots:
 		void firstActivated();
@@ -81,6 +99,15 @@ class ElementInfoWidget : public AbstractElementPropertiesEditorWidget
 		QPushButton                     *m_add_custom_property_btn = nullptr;
 		QCheckBox                       *m_potential_isolating_cb = nullptr;
 		QCheckBox                        *m_exclude_from_bom_cb = nullptr;
+		QCheckBox                        *m_outside_box_cb = nullptr;
+		QComboBox                        *m_scheme_cb = nullptr;
+		QCheckBox                        *m_freeze_cb = nullptr;
+		QCheckBox                        *m_label_shown_cb = nullptr;
+		QWidget                          *m_number_row = nullptr;
+		QComboBox                        *m_number_cb = nullptr;
+		int                               m_number_current = -1;   ///< the number the element has, -1 if unknown
+		int                               m_scheme_index = 0;
+		QWidget                          *m_scheme_row = nullptr;
 		bool m_first_activation;
 		bool m_ui_builded = false;
 };

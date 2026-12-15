@@ -17,10 +17,10 @@
 */
 #include "ellipseeditor.h"
 
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../elementscene.h"
-#include "../graphicspart/partellipse.h"
-#include "../styleeditor.h"
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <editor/elementscene.h>
+#include <editor/graphicspart/partellipse.h>
+#include <editor/styleeditor.h>
 #include "ui_ellipseeditor.h"
 
 /**
@@ -149,7 +149,7 @@ void EllipseEditor::updateRect()
 		if (rect != part->property("rect"))
 		{
 			auto undo= new QPropertyUndoCommand(ellipse, "rect", ellipse->property("rect"), rect);
-			undo->setText("Modifier une ellipse");
+			undo->setText(tr("Change an ellipse"));
 			undo->enableAnimation();
 			elementScene()->undoStack().push(undo);
 		}

@@ -17,8 +17,8 @@
 */
 #ifndef TITLEBLOCK_SLASH_QET_TEMPLATE_EDITOR_H
 #define TITLEBLOCK_SLASH_QET_TEMPLATE_EDITOR_H
-#include "../qet.h"
-#include "../qetmainwindow.h"
+#include <qet.h>
+#include <qetmainwindow.h>
 #include "templatelocation.h"
 #include "templateview.h"
 
@@ -54,7 +54,7 @@ class QETTitleBlockTemplateEditor : public QETMainWindow {
 	QMenu *file_menu_, *edit_menu_, *display_menu_;
 	/// actions
 	QAction *new_, *open_, *open_from_file_, *save_, *save_as_, *save_as_file_, *quit_;
-	QAction *undo_, *redo_, *cut_, *copy_, *paste_, *edit_logos_, *edit_info_, *add_row_, *add_col_, *merge_cells_, *split_cell_;
+	QAction *undo_, *redo_, *cut_, *copy_, *paste_, *edit_logos_, *edit_info_, *add_row_, *add_col_, *merge_cells_, *split_cell_, *format_cells_;
 	QAction *zoom_in_, *zoom_out_, *zoom_fit_, *zoom_reset_;
 	/// Location of the currently edited template
 	TitleBlockTemplateLocation location_;
@@ -108,6 +108,7 @@ class QETTitleBlockTemplateEditor : public QETMainWindow {
 
 	public slots:
 	void readSettings();
+	void readSettingsState();
 	void writeSettings();
 	void selectedCellsChanged(const QList<TitleBlockCell *>&);
 	void duplicateCurrentLocation();
@@ -127,6 +128,7 @@ class QETTitleBlockTemplateEditor : public QETMainWindow {
 	void quit();
 	void savePreviewWidthToApplicationSettings(int, int);
 	void editTemplateInformation();
+	void formatCells();
 
 	private slots:
 	TitleBlockTemplateLocation getTitleBlockTemplateLocationFromUser(const QString & = QString(), bool existing_only = true);

@@ -17,9 +17,10 @@
 */
 #include "replaceconductordialog.h"
 
-#include "../searchandreplaceworker.h"
+#include <SearchAndReplace/searchandreplaceworker.h>
 #include "ui_replaceconductordialog.h"
 
+#include <qet.h>
 #include <QColorDialog>
 #include <QPainter>
 
@@ -37,6 +38,8 @@ ReplaceConductorDialog::ReplaceConductorDialog(
 	ui(new Ui::ReplaceConductorDialog)
 {
 	ui->setupUi(this);
+	setWindowTitle(tr("Replace conductor properties"));
+	QET::trackDialogGeometry(this);
 	initWidget();
 	setProperties(properties);
 }
@@ -200,14 +203,14 @@ void ReplaceConductorDialog::initWidget()
 	
 	ui->m_update_preview_pb->setHidden(true);
 	
-	ui->m_line_style_cb->addItem(tr("Ne pas modifier"), QPen(Qt::NoPen));
-	ui->m_line_style_cb->addItem(tr("Trait plein",
+	ui->m_line_style_cb->addItem(tr("Do not change"), QPen(Qt::NoPen));
+	ui->m_line_style_cb->addItem(tr("Solid line",
 					"conductor style: solid line"),
 				     QPen(Qt::SolidLine));
-	ui->m_line_style_cb->addItem(tr("Trait en pointillés",
+	ui->m_line_style_cb->addItem(tr("Dashed line",
 					"conductor style: dashed line"),
 				     QPen(Qt::DashLine));
-	ui->m_line_style_cb->addItem(tr("Traits et points",
+	ui->m_line_style_cb->addItem(tr("Dots and dashes",
 					"conductor style: dashed and dotted line"),
 				     QPen(Qt::DashDotLine));
 	
@@ -327,7 +330,8 @@ void ReplaceConductorDialog::on_m_update_preview_pb_clicked()
 
 void ReplaceConductorDialog::on_m_color_pb_clicked()
 {
-	QColor color = QColorDialog::getColor(m_properties.color, this);
+	QColor color = QColorDialog::getColor(m_properties.color, this, QString(),
+									QColorDialog::DontUseNativeDialog);
 	if (color.isValid()) {
 		setColorButton(color);
 	}
@@ -335,7 +339,8 @@ void ReplaceConductorDialog::on_m_color_pb_clicked()
 
 void ReplaceConductorDialog::on_m_color_2_pb_clicked()
 {
-	QColor color = QColorDialog::getColor(m_properties.m_color_2, this);
+	QColor color = QColorDialog::getColor(m_properties.m_color_2, this, QString(),
+									QColorDialog::DontUseNativeDialog);
 	if (color.isValid()) {
 		setColorButton2(color);
 	}

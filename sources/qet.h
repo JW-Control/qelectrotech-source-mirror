@@ -18,11 +18,15 @@
 #ifndef _QET_H
 #define _QET_H
 
+#include <QColor>
 #include <QDomElement>
 #include <QFile>
 #include <QObject>
 
 class QActionGroup;
+class QGraphicsItem;
+class QDialog;
+class QUrl;
 /**
 	This file provides useful functions and enums that may be used from
 	anywhere else within the QElectroTech application.
@@ -104,7 +108,8 @@ namespace QET {
 		TitleBlockTemplatesCollectionItem =   24,
 		Diagram                           =   32,
 		Project                           =   64,
-		All                               =  127
+		All                               =  127,
+		FolioGroup                        =  128 ///< a folio group or sub-group row in the project panel; not in All, which no panel item type is tested against
 	};
 	
 	/**
@@ -160,6 +165,23 @@ namespace QET {
 	bool orthogonalProjection(const QPointF &, const QLineF &, QPointF * = nullptr);
 	bool attributeIsAnInteger(const QDomElement &, const QString& , int * = nullptr);
 	bool attributeIsAReal(const QDomElement &, const QString& , qreal * = nullptr);
+	bool hasNonFiniteGeometry(const QDomElement &);
+		/**
+			Whether an elementInformations flag (auto_num_locked,
+			potential_isolating, exclude_from_bom, ...) counts as "on".
+			Case-insensitive and tolerant of surrounding whitespace, and
+			accepts the same set of truthy spellings ("true", "1", "yes",
+			"on") that element_nomenclature_view's SQL predicate for
+			exclude_from_bom already does -- see
+			projectDataBase::createElementNomenclatureView(). These flags
+			are only ever written by this app's own checkboxes as literal
+			"true"/"false" today, but a bare == "true" comparison silently
+			treats anything else -- "True", "TRUE", a trailing space from
+			a hand-edited file, a value some other tool wrote -- as off,
+			with no error and no visible difference from the checkbox
+			being genuinely unticked (discussion #785).
+		*/
+	bool infoFlagIsTrue(const QString &value);
 	QString ElementsAndConductorsSentence(int elements=0,
 										  int conductors=0,
 										  int indi_texts=0,
@@ -181,10 +203,35 @@ namespace QET {
 	qreal round(qreal, qreal);
 	qreal correctAngle(const qreal &, const bool &positive = false);
 	bool compareCanonicalFilePaths(const QString &, const QString &);
+	QString autosaveManagedFilePath(const QUrl &managed_file);
 	bool writeXmlFile(QDomDocument &xml_doc, const QString &filepath, QString * error_message= nullptr);
 	bool writeToFile (QDomDocument &xml_doc, QFile *file, QString *error_message = nullptr);
+	bool writeXmlText(const QString &text, const QString &filepath, QString *error_message = nullptr);
+	bool writeTextToFile(const QString &text, QFile *file, QString *error_message = nullptr);
 	bool eachStrIsEqual (const QStringList &qsl);
 	QActionGroup *depthActionGroup(QObject *parent = nullptr);
+	void saveCustomColors();
+	void loadCustomColors();
+
+		/**
+			Restore a dialog's last-used size/position from QSettings, and
+			save it back whenever the dialog closes (accepted, rejected, or
+			via the window's close button). @a key identifies the dialog in
+			QSettings; defaults to the dialog's class name, which is enough
+			to distinguish dialogs one-to-one -- pass an explicit @a key for
+			a dialog class reused for several different kinds of content
+			(e.g. a generic properties-editor wrapper), so each kind gets
+			its own remembered size instead of fighting over one entry.
+		*/
+	void trackDialogGeometry(QDialog *dialog, const QString &key = QString());
+
+		/**
+			@return the change of pos() that moves @a item by @a step on
+			the folio: @a step itself without a parent, else @a step in
+			the coordinates of the parent, which may be turned (the text
+			of a turned symbol moves along the folio, not along the symbol)
+		*/
+	QPointF sceneStepInParent(const QGraphicsItem *item, const QPointF &step);
 }
 
 Q_DECLARE_METATYPE(QET::DepthOption)

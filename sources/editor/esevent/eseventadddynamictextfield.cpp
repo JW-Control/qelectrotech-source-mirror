@@ -17,9 +17,9 @@
 */
 #include "eseventadddynamictextfield.h"
 
-#include "../UndoCommand/addpartcommand.h"
-#include "../elementscene.h"
-#include "../graphicspart/partdynamictextfield.h"
+#include <editor/UndoCommand/addpartcommand.h>
+#include <editor/elementscene.h>
+#include <editor/graphicspart/partdynamictextfield.h>
 
 #include <QUndoStack>
 
@@ -65,7 +65,7 @@ bool ESEventAddDynamicTextField::mouseReleaseEvent(QGraphicsSceneMouseEvent *eve
 {
 	if (event->button() == Qt::LeftButton)
 	{
-		m_scene->undoStack().push(new AddPartCommand(QObject::tr("Champ texte dynamique"), m_scene, m_text));
+		m_scene->undoStack().push(new AddPartCommand(QObject::tr("Dynamic text field"), m_scene, m_text));
 
 			//Set new text
 		m_text = new PartDynamicTextField(m_editor);

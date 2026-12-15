@@ -31,7 +31,7 @@
          </property>
          <widget class="QWidget" name="Multifilaire">
           <attribute name="title">
-           <string>&amp;Multifilaire</string>
+           <string>&amp;Multiline</string>
           </attribute>
           <layout class="QGridLayout" name="gridLayout_7">
            <item row="0" column="0">
@@ -43,7 +43,7 @@
               </size>
              </property>
              <property name="title">
-              <string>&amp;Multifilaire</string>
+              <string>&amp;Multiline</string>
              </property>
              <property name="checkable">
               <bool>true</bool>
@@ -52,17 +52,27 @@
               <bool>true</bool>
              </property>
              <layout class="QGridLayout" name="gridLayout_3">
+              <item row="5" column="0">
+               <widget class="QLabel" name="m_potential_type_label">
+                <property name="text">
+                 <string>Potential type :</string>
+                </property>
+               </widget>
+              </item>
+              <item row="5" column="1">
+               <widget class="QComboBox" name="m_potential_type_cb"/>
+              </item>
               <item row="4" column="0">
                <widget class="QLabel" name="label_14">
                 <property name="text">
-                 <string>Couleur du texte:</string>
+                 <string>Text color :</string>
                 </property>
                </widget>
               </item>
               <item row="3" column="3">
                <widget class="QLabel" name="label_4">
                 <property name="text">
-                 <string>Couleur du conducteur</string>
+                 <string>Conductor color</string>
                 </property>
                </widget>
               </item>
@@ -72,7 +82,7 @@
               <item row="3" column="1">
                <widget class="QLineEdit" name="m_text_le">
                 <property name="toolTip">
-                 <string>Texte</string>
+                 <string>Text</string>
                 </property>
                 <property name="clearButtonEnabled">
                  <bool>true</bool>
@@ -82,14 +92,14 @@
               <item row="2" column="3">
                <widget class="QLabel" name="label_9">
                 <property name="text">
-                 <string>Tension / Protocole :</string>
+                 <string>Voltage / Protocol :</string>
                 </property>
                </widget>
               </item>
               <item row="6" column="0">
                <widget class="QLabel" name="m_autonum_label">
                 <property name="text">
-                 <string>Autonumérotation</string>
+                 <string>Auto Numbering</string>
                 </property>
                </widget>
               </item>
@@ -97,9 +107,9 @@
                <widget class="KColorButton" name="m_text_color_kpb"/>
               </item>
               <item row="1" column="1">
-               <widget class="QSpinBox" name="m_text_size_sb">
+               <widget class="QDoubleSpinBox" name="m_text_size_sb">
                 <property name="toolTip">
-                 <string>Taille du texte</string>
+                 <string>Text size</string>
                 </property>
                 <property name="wrapping">
                  <bool>false</bool>
@@ -107,14 +117,17 @@
                 <property name="buttonSymbols">
                  <enum>QAbstractSpinBox::UpDownArrows</enum>
                 </property>
+                <property name="decimals">
+                 <number>0</number>
+                </property>
                 <property name="prefix">
                  <string/>
                 </property>
                 <property name="minimum">
-                 <number>3</number>
+                 <double>3.000000000000000</double>
                 </property>
                 <property name="maximum">
-                 <number>99</number>
+                 <double>99.000000000000000</double>
                 </property>
                </widget>
               </item>
@@ -128,14 +141,54 @@
               <item row="4" column="3">
                <widget class="QLabel" name="label_5">
                 <property name="text">
-                 <string>Section du conducteur</string>
+                 <string>Conductor section</string>
+                </property>
+               </widget>
+              </item>
+              <item row="5" column="3">
+               <widget class="QLabel" name="m_conductor_type_label">
+                <property name="text">
+                 <string>Conductor type :</string>
+                </property>
+               </widget>
+              </item>
+              <item row="5" column="4">
+               <widget class="QLineEdit" name="m_conductor_type_le"/>
+              </item>
+              <item row="3" column="5">
+               <widget class="QLabel" name="m_wire_color_locked_info">
+                <property name="text">
+                 <string>❗</string>
+                </property>
+                <property name="visible">
+                 <bool>false</bool>
+                </property>
+               </widget>
+              </item>
+              <item row="4" column="5">
+               <widget class="QLabel" name="m_wire_section_locked_info">
+                <property name="text">
+                 <string>❗</string>
+                </property>
+                <property name="visible">
+                 <bool>false</bool>
+                </property>
+               </widget>
+              </item>
+              <item row="5" column="5">
+               <widget class="QLabel" name="m_conductor_type_locked_info">
+                <property name="text">
+                 <string>❗</string>
+                </property>
+                <property name="visible">
+                 <bool>false</bool>
                 </property>
                </widget>
               </item>
               <item row="3" column="2">
                <widget class="QCheckBox" name="m_show_text_cb">
                 <property name="toolTip">
-                 <string>Texte visible</string>
+                 <string>Visible text</string>
                 </property>
                 <property name="text">
                  <string/>
@@ -148,17 +201,89 @@
               <item row="0" column="0" colspan="3">
                <widget class="QCheckBox" name="m_one_text_per_folio_cb">
                 <property name="toolTip">
-                 <string>activer l'option un texte par potentiel</string>
+                 <string>Activate the option text by potential</string>
                 </property>
                 <property name="text">
-                 <string>Afficher un texte de potentiel par folio. </string>
+                 <string>Show one text per sheet potential. </string>
                 </property>
                </widget>
               </item>
               <item row="1" column="3">
                <widget class="QLabel" name="label_8">
                 <property name="text">
-                 <string>Fonction :</string>
+                 <string>Function :</string>
+                </property>
+               </widget>
+              </item>
+              <item row="12" column="0" colspan="5">
+               <widget class="QCheckBox" name="m_end_labels_cb">
+                <property name="toolTip">
+                 <string>The conductor's text is also written at each end of the conductor, along its direction.</string>
+                </property>
+                <property name="text">
+                 <string>Text at each end of the conductor</string>
+                </property>
+               </widget>
+              </item>
+              <item row="9" column="0" colspan="3">
+               <widget class="QCheckBox" name="m_definition_mark_cb">
+                <property name="toolTip">
+                 <string>A slanted stroke across the conductor, with its colour above and its section below. Drag it along the conductor to move it.</string>
+                </property>
+                <property name="text">
+                 <string>Stroke with colour and section</string>
+                </property>
+               </widget>
+              </item>
+              <item row="9" column="3">
+               <widget class="QLabel" name="m_definition_mark_at_label">
+                <property name="text">
+                 <string>From the start :</string>
+                </property>
+               </widget>
+              </item>
+              <item row="9" column="4">
+               <widget class="QSpinBox" name="m_definition_mark_at_sb">
+                <property name="toolTip">
+                 <string>Where the stroke stands, as a share of the conductor's length from its start. "Middle": the middle of its longest stretch.</string>
+                </property>
+                <property name="specialValueText">
+                 <string>Middle</string>
+                </property>
+                <property name="suffix">
+                 <string> %</string>
+                </property>
+                <property name="minimum">
+                 <number>-1</number>
+                </property>
+                <property name="maximum">
+                 <number>100</number>
+                </property>
+                <property name="singleStep">
+                 <number>5</number>
+                </property>
+                <property name="value">
+                 <number>-1</number>
+                </property>
+               </widget>
+              </item>
+              <item row="10" column="3" colspan="3">
+               <widget class="QPushButton" name="m_definition_mark_customize_pb">
+                <property name="toolTip">
+                 <string>Choose the shapes and texts drawn at the stroke. The drawing is saved with the project as soon as you accept its editor, even if this dialog is cancelled then.</string>
+                </property>
+                <property name="text">
+                 <string>Customize...</string>
+                </property>
+               </widget>
+              </item>
+              <item row="11" column="0" colspan="5">
+               <widget class="QCheckBox" name="m_definition_mark_hides_text_cb">
+                <property name="toolTip">
+                 <string>With the stroke shown, the conductor's own text is hidden: the stroke already gives the colour and the section.</string>
+                </property>
+                <property name="text">
+                 <string>The stroke replaces the conductor's text</string>
                 </property>
                </widget>
               </item>
@@ -168,12 +293,12 @@
                  <widget class="QComboBox" name="m_verti_cb">
                   <item>
                    <property name="text">
-                    <string>Vertical à gauche</string>
+                    <string>Vertical left</string>
                    </property>
                   </item>
                   <item>
                    <property name="text">
-                    <string>Vertical à droite</string>
+                    <string>Vertical right</string>
                    </property>
                   </item>
                  </widget>
@@ -181,7 +306,7 @@
                 <item row="0" column="0" colspan="2">
                  <widget class="QLabel" name="label_3">
                   <property name="text">
-                   <string>Position et rotation du texte de conducteur :</string>
+                   <string>Position and rotation of the conductor text:</string>
                   </property>
                   <property name="alignment">
                    <set>Qt::AlignHCenter|Qt::AlignTop</set>
@@ -192,12 +317,12 @@
                  <widget class="QComboBox" name="m_horiz_cb">
                   <item>
                    <property name="text">
-                    <string>Horizontal en haut</string>
+                    <string>Horizontal at the top</string>
                    </property>
                   </item>
                   <item>
                    <property name="text">
-                    <string>Horizontal en bas</string>
+                    <string>Horizontal down</string>
                    </property>
                   </item>
                  </widget>
@@ -210,31 +335,50 @@
               <item row="3" column="0">
                <widget class="QLabel" name="label">
                 <property name="text">
-                 <string>Texte :</string>
+                 <string>Text:</string>
                 </property>
                </widget>
               </item>
               <item row="3" column="4">
-               <widget class="QLineEdit" name="m_wire_color_le"/>
+               <layout class="QHBoxLayout" name="m_wire_color_hl">
+                <property name="spacing">
+                 <number>2</number>
+                </property>
+                <item>
+                 <widget class="QLineEdit" name="m_wire_color_le"/>
+                </item>
+                <item>
+                 <widget class="QToolButton" name="m_wire_color_codes_tb">
+                  <property name="toolTip">
+                   <string>IEC 60757 colour codes</string>
+                  </property>
+                  <property name="text">
+                   <string>…</string>
+                  </property>
+                  <property name="popupMode">
+                   <enum>QToolButton::InstantPopup</enum>
+                  </property>
+                 </widget>
+                </item>
+               </layout>
               </item>
               <item row="1" column="0">
                <widget class="QLabel" name="label_2">
                 <property name="text">
-                 <string>Taille du texte :</string>
+                 <string>Text size :</string>
                 </property>
                </widget>
               </item>
               <item row="6" column="2">
                <widget class="QPushButton" name="m_edit_autonum_pb">
                 <property name="toolTip">
-                 <string>éditer les numérotations</string>
+                 <string>Edit numbering</string>
                 </property>
                 <property name="text">
                  <string/>
                 </property>
                 <property name="icon">
-                 <iconset resource="../../qelectrotech.qrc">
-                  <normaloff>:/ico/16x16/configure.png</normaloff>:/ico/16x16/configure.png</iconset>
+                 <iconset theme="configure"/>
                 </property>
                </widget>
               </item>
@@ -251,7 +395,7 @@
               <item row="2" column="0">
                <widget class="QLabel" name="label_11">
                 <property name="text">
-                 <string>Formule du texte :</string>
+                 <string>Text Formula :</string>
                 </property>
                </widget>
               </item>
@@ -298,7 +442,7 @@
          </widget>
          <widget class="QWidget" name="Unifilaire">
           <attribute name="title">
-           <string>Unifilaire</string>
+           <string>Single line</string>
           </attribute>
           <layout class="QGridLayout" name="gridLayout_5">
            <item row="0" column="0">
@@ -310,7 +454,7 @@
               </size>
              </property>
              <property name="title">
-              <string>Unifilaire</string>
+              <string>Single line</string>
              </property>
              <property name="flat">
               <bool>false</bool>
@@ -337,7 +481,7 @@
                 <item row="2" column="3">
                  <widget class="QSpinBox" name="m_phase_sb">
                   <property name="toolTip">
-                   <string>Nombre de phase</string>
+                   <string>Number of phase</string>
                   </property>
                   <property name="minimum">
                    <number>1</number>
@@ -357,28 +501,26 @@
                 <item row="1" column="1">
                  <widget class="QCheckBox" name="m_neutral_cb">
                   <property name="toolTip">
-                   <string>Neutre</string>
+                   <string>Neutral</string>
                   </property>
                   <property name="text">
-                   <string>neutre</string>
+                   <string>neutral</string>
                   </property>
                   <property name="icon">
-                   <iconset resource="../../qelectrotech.qrc">
-                    <normaloff>:/ico/16x16/neutral.png</normaloff>:/ico/16x16/neutral.png</iconset>
+                   <iconset theme="neutral"/>
                   </property>
                  </widget>
                 </item>
                 <item row="0" column="1">
                  <widget class="QCheckBox" name="m_earth_cb">
                   <property name="toolTip">
-                   <string>Terre</string>
+                   <string>Ground</string>
                   </property>
                   <property name="text">
-                   <string>terre</string>
+                   <string>ground</string>
                   </property>
                   <property name="icon">
-                   <iconset resource="../../qelectrotech.qrc">
-                    <normaloff>:/ico/16x16/ground.png</normaloff>:/ico/16x16/ground.png</iconset>
+                   <iconset theme="ground"/>
                   </property>
                  </widget>
                 </item>
@@ -391,8 +533,7 @@
                    <string>phase</string>
                   </property>
                   <property name="icon">
-                   <iconset resource="../../qelectrotech.qrc">
-                    <normaloff>:/ico/16x16/phase.png</normaloff>:/ico/16x16/phase.png</iconset>
+                   <iconset theme="phase"/>
                   </property>
                  </widget>
                 </item>
@@ -405,7 +546,7 @@
                    </sizepolicy>
                   </property>
                   <property name="toolTip">
-                   <string>Nombre de phase</string>
+                   <string>Number of phase</string>
                   </property>
                   <property name="minimum">
                    <number>1</number>
@@ -454,7 +595,7 @@
      </widget>
      <widget class="QWidget" name="appearance">
       <attribute name="title">
-       <string>Apparence</string>
+       <string>Appearance</string>
       </attribute>
       <layout class="QGridLayout" name="gridLayout_4">
        <item row="0" column="1">
@@ -463,11 +604,11 @@
        <item row="2" column="0">
         <widget class="QLabel" name="label_10">
          <property name="text">
-          <string>Taille :</string>
+          <string>Size :</string>
          </property>
         </widget>
        </item>
-       <item row="4" column="1">
+       <item row="5" column="1">
         <spacer name="verticalSpacer">
          <property name="orientation">
           <enum>Qt::Vertical</enum>
@@ -483,17 +624,162 @@
        <item row="1" column="0">
         <widget class="QLabel" name="label_7">
          <property name="toolTip">
-          <string>Style du conducteur</string>
+          <string>Conductor style</string>
          </property>
          <property name="text">
-          <string>Style :</string>
+          <string>Style:</string>
          </property>
         </widget>
        </item>
        <item row="3" column="0" colspan="2">
+        <widget class="QGroupBox" name="m_custom_dash_gb">
+         <property name="title">
+          <string>Custom dash pattern</string>
+         </property>
+         <property name="flat">
+          <bool>true</bool>
+         </property>
+         <property name="checkable">
+          <bool>true</bool>
+         </property>
+         <property name="checked">
+          <bool>false</bool>
+         </property>
+         <layout class="QGridLayout" name="gridLayout_dash">
+          <item row="0" column="0">
+           <widget class="QLabel" name="m_pattern_dash_label">
+            <property name="text">
+             <string>Dash length :</string>
+            </property>
+           </widget>
+          </item>
+          <item row="0" column="1">
+           <widget class="QDoubleSpinBox" name="m_pattern_dash_sb">
+            <property name="suffix">
+             <string> du</string>
+            </property>
+            <property name="minimum">
+             <double>0.100000000000000</double>
+            </property>
+            <property name="maximum">
+             <double>1000.000000000000000</double>
+            </property>
+            <property name="singleStep">
+             <double>0.500000000000000</double>
+            </property>
+            <property name="value">
+             <double>6.000000000000000</double>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="0">
+           <widget class="QLabel" name="m_pattern_gap_label">
+            <property name="text">
+             <string>Gap after dash :</string>
+            </property>
+           </widget>
+          </item>
+          <item row="1" column="1">
+           <widget class="QDoubleSpinBox" name="m_pattern_gap_sb">
+            <property name="suffix">
+             <string> du</string>
+            </property>
+            <property name="minimum">
+             <double>0.100000000000000</double>
+            </property>
+            <property name="maximum">
+             <double>1000.000000000000000</double>
+            </property>
+            <property name="singleStep">
+             <double>0.500000000000000</double>
+            </property>
+            <property name="value">
+             <double>4.000000000000000</double>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="0">
+           <widget class="QLabel" name="m_pattern_dot_label">
+            <property name="text">
+             <string>Dot length :</string>
+            </property>
+           </widget>
+          </item>
+          <item row="2" column="1">
+           <widget class="QDoubleSpinBox" name="m_pattern_dot_sb">
+            <property name="suffix">
+             <string> du</string>
+            </property>
+            <property name="minimum">
+             <double>0.100000000000000</double>
+            </property>
+            <property name="maximum">
+             <double>1000.000000000000000</double>
+            </property>
+            <property name="singleStep">
+             <double>0.500000000000000</double>
+            </property>
+            <property name="value">
+             <double>1.000000000000000</double>
+            </property>
+           </widget>
+          </item>
+          <item row="3" column="0">
+           <widget class="QLabel" name="m_pattern_dot_gap_label">
+            <property name="text">
+             <string>Gap after dot :</string>
+            </property>
+           </widget>
+          </item>
+          <item row="3" column="1">
+           <widget class="QDoubleSpinBox" name="m_pattern_dot_gap_sb">
+            <property name="suffix">
+             <string> du</string>
+            </property>
+            <property name="minimum">
+             <double>0.100000000000000</double>
+            </property>
+            <property name="maximum">
+             <double>1000.000000000000000</double>
+            </property>
+            <property name="singleStep">
+             <double>0.500000000000000</double>
+            </property>
+            <property name="value">
+             <double>4.000000000000000</double>
+            </property>
+           </widget>
+          </item>
+          <item row="4" column="0" colspan="2">
+           <widget class="QLabel" name="m_pattern_units_label">
+            <property name="text">
+             <string>Drawing units, independent of the line size. Scaling the page scales the pattern.</string>
+            </property>
+            <property name="wordWrap">
+             <bool>true</bool>
+            </property>
+           </widget>
+          </item>
+          <item row="5" column="0" colspan="2">
+           <widget class="QLabel" name="m_pattern_preview_label">
+            <property name="minimumSize">
+             <size>
+              <width>280</width>
+              <height>36</height>
+             </size>
+            </property>
+            <property name="alignment">
+             <set>Qt::AlignCenter</set>
+            </property>
+           </widget>
+          </item>
+         </layout>
+        </widget>
+       </item>
+       <item row="4" column="0" colspan="2">
         <widget class="QGroupBox" name="m_color_2_gb">
          <property name="title">
-          <string>Couleur secondaire :</string>
+          <string>Secondary color :</string>
          </property>
          <property name="flat">
           <bool>true</bool>
@@ -508,24 +794,33 @@
           <item row="1" column="0">
            <widget class="QLabel" name="label_13">
             <property name="text">
-             <string>Taille de trait :</string>
+             <string>Line size :</string>
             </property>
            </widget>
           </item>
           <item row="1" column="1">
-           <widget class="QSpinBox" name="m_dash_size_sb">
+           <widget class="QDoubleSpinBox" name="m_dash_size_sb">
             <property name="suffix">
              <string>px</string>
             </property>
+            <property name="decimals">
+             <number>0</number>
+            </property>
             <property name="minimum">
-             <number>2</number>
+             <double>2.000000000000000</double>
+            </property>
+            <property name="maximum">
+             <double>99.000000000000000</double>
+            </property>
+            <property name="singleStep">
+             <double>1.000000000000000</double>
             </property>
            </widget>
           </item>
           <item row="0" column="0">
            <widget class="QLabel" name="label_12">
             <property name="text">
-             <string>Couleur :</string>
+             <string>Color:</string>
             </property>
            </widget>
           </item>
@@ -554,17 +849,17 @@
        <item row="1" column="1">
         <widget class="QComboBox" name="m_line_style_cb">
          <property name="toolTip">
-          <string>Style du conducteur</string>
+          <string>Conductor style</string>
          </property>
         </widget>
        </item>
        <item row="0" column="0">
         <widget class="QLabel" name="label_6">
          <property name="toolTip">
-          <string>Couleur du conducteur</string>
+          <string>Conductor color</string>
          </property>
          <property name="text">
-          <string>Couleur :</string>
+          <string>Color:</string>
          </property>
         </widget>
        </item>
@@ -596,6 +891,7 @@
   <tabstop>m_function_le</tabstop>
   <tabstop>m_tension_protocol_le</tabstop>
   <tabstop>m_wire_color_le</tabstop>
+  <tabstop>m_wire_color_codes_tb</tabstop>
   <tabstop>m_wire_section_le</tabstop>
   <tabstop>m_cable_le</tabstop>
   <tabstop>m_bus_le</tabstop>

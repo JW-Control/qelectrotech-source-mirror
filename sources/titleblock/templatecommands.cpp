@@ -17,7 +17,7 @@
 */
 #include "templatecommands.h"
 
-#include "../titleblockcell.h"
+#include <titleblockcell.h>
 #include "dimension.h"
 #include "templateview.h"
 #include "templatevisualcell.h"
@@ -434,15 +434,15 @@ void ModifyTemplateGridCommand::updateText()
 {
 	if (type_) {
 		if (insertion_) {
-			setText(QObject::tr("Insertion d'une ligne", "label used in the title block template editor undo list"));
+			setText(QObject::tr("Row insertion", "label used in the title block template editor undo list"));
 		} else {
-			setText(QObject::tr("Suppression d'une ligne", "label used in the title block template editor undo list"));
+			setText(QObject::tr("Row deletion", "label used in the title block template editor undo list"));
 		}
 	} else {
 		if (insertion_) {
-			setText(QObject::tr("Insertion d'une colonne", "label used in the title block template editor undo list"));
+			setText(QObject::tr("Column insertion", "label used in the title block template editor undo list"));
 		} else {
-			setText(QObject::tr("Suppression d'une colonne", "label used in the title block template editor undo list"));
+			setText(QObject::tr("Column deletion", "label used in the title block template editor undo list"));
 		}
 	}
 }
@@ -583,9 +583,9 @@ void ModifyTemplateDimension::redo()
 void ModifyTemplateDimension::updateText()
 {
 	if (type_) {
-		setText(QObject::tr("Modification d'une ligne", "label used in the title block template editor undo list"));
+		setText(QObject::tr("Row edition", "label used in the title block template editor undo list"));
 	} else {
-		setText(QObject::tr("Modification d'une colonne", "label used in the title block template editor undo list"));
+		setText(QObject::tr("Column edition", "label used in the title block template editor undo list"));
 	}
 }
 
@@ -651,7 +651,7 @@ MergeCellsCommand::MergeCellsCommand(const TitleBlockTemplateCellsSet &merged_ce
 	setText(
 		QString(
 			QObject::tr(
-				"Fusion de %1 cellules",
+				"Merge of %1 cells",
 				"label used in the title block template editor undo list; %1 is the number of merged cells"
 			)
 		).arg(merged_cells.count())
@@ -795,7 +795,7 @@ SplitCellsCommand::SplitCellsCommand(const TitleBlockTemplateCellsSet &splitted_
 	setText(
 		QString(
 			QObject::tr(
-				"Séparation d'une cellule en %1",
+				"Split of a cell into%1 ones",
 				"label used in the title block template editor undo list; %1 is the number of cells after the split"
 			)
 		).arg(spanned_cells_.count() + 1)
@@ -890,7 +890,7 @@ void SplitCellsCommand::redo()
 	@param parent Parent QUndoCommand
 */
 ChangeTemplateInformationsCommand::ChangeTemplateInformationsCommand(TitleBlockTemplate *tbt, const QString &old_info, const QString &new_info, QUndoCommand *parent) :
-	QUndoCommand(QObject::tr("modification des informations complémentaires", "undo caption"), parent),
+	QUndoCommand(QObject::tr("modify extra information", "undo caption"), parent),
 	tbtemplate_(tbt),
 	old_information_(old_info),
 	new_information_(new_info)
@@ -970,7 +970,7 @@ void CutTemplateCellsCommand::setCutCells(const QList<TitleBlockCell *> &cells) 
 */
 void CutTemplateCellsCommand::updateText()
 {
-	setText(QObject::tr("Couper %n cellule(s)", "undo caption", cut_cells_.count()));
+	setText(QObject::tr("Cut %n cells", "undo caption", cut_cells_.count()));
 }
 
 
@@ -996,7 +996,7 @@ PasteTemplateCellsCommand::~PasteTemplateCellsCommand()
 */
 void PasteTemplateCellsCommand::updateText()
 {
-	setText(QObject::tr("Coller %n cellule(s)", "undo caption", erased_cells_.count()));
+	setText(QObject::tr("Paste %n cells", "undo caption", erased_cells_.count()));
 }
 
 /**
@@ -1107,4 +1107,91 @@ void PasteTemplateCellsCommand::addErasedCell(TitleBlockCell *cell, const TitleB
 void PasteTemplateCellsCommand::addCell(TitleBlockCell *cell, const TitleBlockCell &before, const TitleBlockCell &after) {
 	addPastedCell(cell, after);
 	addErasedCell(cell, before);
+}
+
+/**
+	Constructor
+	@param tbtemplate Modified title block template
+	@param parent Parent QUndoCommand
+*/
+ModifyTitleBlockPreviewCommand::ModifyTitleBlockPreviewCommand(TitleBlockTemplate *tbtemplate, QUndoCommand *parent) :
+	TitleBlockTemplateCommand(tbtemplate, parent),
+	before_(TitleBlockDimension(-1)),
+	after_(TitleBlockDimension(-1))
+{
+	updateText();
+}
+
+/**
+	Destructor
+*/
+ModifyTitleBlockPreviewCommand::~ModifyTitleBlockPreviewCommand() {}
+
+/**
+	@return width and alignment before modification
+*/
+TitleBlockDimension ModifyTitleBlockPreviewCommand::dimensionBefore() const
+{
+	return (before_);
+}
+
+/**
+	@param width and alignment before modification
+*/
+void ModifyTitleBlockPreviewCommand::setDimensionBefore(const TitleBlockDimension& dimension)
+{
+	before_ = dimension;
+}
+
+/**
+	@return width and alignment after modification
+*/
+TitleBlockDimension ModifyTitleBlockPreviewCommand::dimensionAfter() const
+{
+	return (after_);
+}
+
+/**
+	@param width and alignment after modification
+*/
+void ModifyTitleBlockPreviewCommand::setDimensionAfter(const TitleBlockDimension& dimension)
+{
+	after_ = dimension;
+}
+
+/**
+	Restore the original width and alignment.
+*/
+void ModifyTitleBlockPreviewCommand::undo() 
+{ 
+	apply(before_); 
+}
+
+/**
+	set the width and alignment.
+*/
+void ModifyTitleBlockPreviewCommand::redo() 
+{ 
+	apply(after_); 
+}
+
+/**
+	Applies a given size to the row/column
+	@param dimension Size to apply
+*/
+void ModifyTitleBlockPreviewCommand::apply(const TitleBlockDimension& dimension)
+{
+	if (! tbtemplate_) return;
+	tbtemplate_->setPreviewDimension(dimension);
+	if (view_){ 
+		view_->setPreviewWidth(dimension.value);
+	}
+}
+
+/**
+	Update the text describing what the command does.
+*/
+void ModifyTitleBlockPreviewCommand::updateText()
+{
+	setText(QObject::tr("Edit Preview", "undo preview"));
 }

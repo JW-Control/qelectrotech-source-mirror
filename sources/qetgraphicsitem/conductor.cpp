@@ -15,25 +15,59 @@
 	You should have received a copy of the GNU General Public License
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
-#include "../qetgraphicsitem/conductor.h"
-#include "../qetproject.h"
-#include "../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../autoNum/numerotationcontextcommands.h"
-#include "../conductorautonumerotation.h"
-#include "../conductorsegment.h"
-#include "../conductorsegmentprofile.h"
-#include "../diagram.h"
-#include "../diagramcommands.h"
-#include "../qetdiagrameditor.h"
-#include "../qetgraphicsitem/terminal.h"
-#include "../ui/conductorpropertiesdialog.h"
+#include <qetgraphicsitem/conductor.h>
+#include <palettegraphicsview.h>
+#include <shownkinds.h>
+#include <lastusedstyle.h>
+#include <conductorcolorcodes.h>
+#include <qetproject.h>
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <autoNum/numerotationcontextcommands.h>
+#include <conductorautonumerotation.h>
+#include <conductorsegment.h>
+#include <conductorsegmentprofile.h>
+#include <diagram.h>
+#include <dataBase/projectdatabase.h>
+#include <diagramcommands.h>
+#include <qetdiagrameditor.h>
+#include <qetgraphicsitem/terminal.h>
+#include <ui/conductorpropertiesdialog.h>
 #include "conductortextitem.h"
+#include "conductordefinitionmark.h"
+#include "conductorendlabels.h"
 #include "element.h"
-#include "../QetGraphicsItemModeler/qetgraphicshandleritem.h"
-#include "../utils/qetutils.h"
+#include <QetGraphicsItemModeler/qetgraphicshandleritem.h>
+#include <utils/qetutils.h>
+#include <wirehops.h>
+#include <QSettings>
+#include <QtMath>
 
+#include <QApplication>
 #include <QMultiHash>
 #include <QtDebug>
+
+namespace {
+		//Bumped whenever a conductor changes shape, moves, or enters or
+		//leaves a folio: the hops of every conductor may then change.
+		//0 is never current, so a fresh cache is always rebuilt.
+	quint64 s_conductor_geometry_generation = 1;
+	void conductorGeometryChanged() { ++s_conductor_geometry_generation; }
+
+		//The conductors of the last folio whose hops were computed, as
+		//scene points and plain path bounds. Rebuilt only when the folio
+		//or the generation changes, so a repaint (pan, zoom, selection)
+		//costs no scene query: asking the scene for the conductors in a
+		//rect strokes each one's shape, and on a folio of a few hundred
+		//conductors that made every repaint 0.6 s slower.
+	struct HopCandidate {
+		const Conductor *conductor;
+		QRectF rect;
+		QVector<QPointF> points;
+	};
+	const Diagram *s_hop_candidates_diagram = nullptr;
+	quint64 s_hop_candidates_generation = 0;
+	QVector<HopCandidate> s_hop_candidates;
+}
 
 #define PR(x) qDebug() << #x " = " << x;
 
@@ -67,7 +101,7 @@ class ConductorXmlRetroCompatibility
 			loadSequential(dom_element,"seqh_",&sn.hundred);
 			loadSequential(dom_element,"seqhf_",&sn.hundred_folio);
 
-			conductor->rSequenceNum() = sn;
+			conductor->replaceSequenceNum(sn);
 		}
 };
 
@@ -88,9 +122,14 @@ Conductor::Conductor(Terminal *p1, Terminal* p2) :
 	has_to_save_profile(false),
 	must_highlight_(Conductor::None)
 {
+	m_terminal1_alive = p1;
+	m_terminal2_alive = p2;
 		//set Zvalue at 11 to be upper than the DiagramImageItem and element
 	setZValue(11);
 	m_previous_z_value = zValue();
+	m_uuid = QUuid::createUuid();
+	static quint64 created = 0;
+	m_creation_rank = ++created;
 
 		//Add this conductor to the list of conductors of each of the two terminals
 	bool ajout_p1 = terminal1 -> addConductor(this);
@@ -126,11 +165,21 @@ Conductor::Conductor(Terminal *p1, Terminal* p2) :
 	m_text_item = new ConductorTextItem(m_properties.text, this);
 	connect(m_text_item, &ConductorTextItem::textEdited, this, &Conductor::displayedTextChanged);
 
-		//Set the default conductor properties.
-	if (p1->diagram())
-		setProperties(p1->diagram()->defaultConductorProperties);
-	else if (p2->diagram())
-		setProperties(p2->diagram()->defaultConductorProperties);
+		//Set the default conductor properties. The color, specifically, is
+		//overridden by the last one applied via the F2 color editor this
+		//session (#879), the same way LastUsedStyle already does for shapes.
+	Diagram *dia = p1->diagram() ? p1->diagram() : p2->diagram();
+	if (dia)
+	{
+		ConductorProperties properties = dia->defaultConductorProperties;
+		if (LastUsedStyle::hasConductorColor())
+			properties.color = LastUsedStyle::conductorColor();
+			//A colour code from the toolbar also gives the colour text
+			//and, for green-yellow, the stripes
+		if (const auto *code = ConductorColorCodes::find(LastUsedStyle::conductorColorCode()))
+			ConductorColorCodes::apply(*code, properties);
+		setProperties(properties);
+	}
 }
 
 /**
@@ -139,9 +188,12 @@ Conductor::Conductor(Terminal *p1, Terminal* p2) :
 */
 Conductor::~Conductor()
 {
+	conductorGeometryChanged();
 	removeHandler();
-	terminal1->removeConductor(this);
-	terminal2->removeConductor(this);
+		//An undone step that is dropped deletes its symbols before the
+		//wires it added to them: their terminals may be gone already
+	if (m_terminal1_alive) terminal1->removeConductor(this);
+	if (m_terminal2_alive) terminal2->removeConductor(this);
 	deleteSegments();
 }
 
@@ -197,6 +249,7 @@ void Conductor::segmentsToPath()
 	path.lineTo(segment -> secondPoint());
 
 	setPath(path);
+	storePath();
 
 		//If conductor is selected and he's not being modified
 		//we update the position of the handlers
@@ -220,9 +273,6 @@ void Conductor::segmentsToPath()
 	@param o2 Orientation de la borne 2
 */
 void Conductor::updateConductorPath(const QPointF &p1, Qet::Orientation o1, const QPointF &p2, Qet::Orientation o2) {
-	Q_UNUSED(o1);
-	Q_UNUSED(o2);
-
 	ConductorProfile &conductor_profile = conductor_profiles[currentPathType()];
 
 	Q_ASSERT_X(conductor_profile.segmentsCount(QET::Both) > 1, "Conductor::priv_modifieConductor", "pas de points a modifier");
@@ -243,6 +293,25 @@ void Conductor::updateConductorPath(const QPointF &p1, Qet::Orientation o1, cons
 	// calculates the vertical and horizontal differences to be applied
 	qreal h_diff = (qAbs(new_rect.width())  - qAbs(profile_width) ) * getSign(profile_width);
 	qreal v_diff = (qAbs(new_rect.height()) - qAbs(profile_height)) * getSign(profile_height);
+
+	// A profile with no segment of non-zero length along an axis has nowhere
+	// to put a difference along that axis: it would be dropped and the last
+	// point would join the terminal diagonally. Every straight conductor
+	// loaded from a file is like this, as a zero-length segment is saved as
+	// horizontal (bugtracker #105). Generate a new path instead, as when
+	// there is no profile for this path type.
+	const auto can_absorb = [](qreal diff, const QList<ConductorSegmentProfile *> &segments_list) {
+		if (qAbs(diff) <= 0.01) return(true);
+		for (ConductorSegmentProfile *csp : segments_list) {
+			if (csp -> length) return(true);
+		}
+		return(false);
+	};
+	if (!can_absorb(h_diff, conductor_profile.horizontalSegments()) ||
+		!can_absorb(v_diff, conductor_profile.verticalSegments())) {
+		generateConductorPath(p1, o1, p2, o2);
+		return;
+	}
 
 	// applique les differences aux segments
 	// apply the differences to the segments
@@ -399,20 +468,48 @@ void Conductor::generateConductorPath(const QPointF &p1, Qet::Orientation o1, co
 
 	// commence le vrai trajet
 	// starts the real path
+	//
+	// Each cas "3"/"4" below inserts a two-point bridge along one axis, at a
+	// coordinate on the OTHER axis computed as a midpoint and then snapped
+	// to the grid by a loop that walks it strictly downward until it
+	// divides evenly. Whenever depart and arrivee already agree on the axis
+	// the bridge would run along, that bridge is unneeded -- the midpoint
+	// starts on the correct value already, but the snap can still walk it
+	// off, or, if it happens to already be on-grid, the two bridge points
+	// just duplicate depart and arrivee outright. Either way the result is
+	// a short out-and-back excursion, or a longer looping detour, at a join
+	// that needed no bridge in the first place (bugtracker #734). Skip the
+	// bridge in exactly that case; depart and arrivee already form the
+	// direct run. Which axis each cas guards on is noted at each site below
+	// -- descendant and montant are not mirror images of each other here.
 	if (depart.y() < arrivee.y()) {
 		// trajet descendant
 		if ((ori_depart == Qet::North && (ori_arrivee == Qet::South || ori_arrivee == Qet::West)) || (ori_depart == Qet::East && ori_arrivee == Qet::West)) {
-			// cas "3"
-			int ligne_inter_x = qRound(depart.x() + arrivee.x()) / 2;
-			while (ligne_inter_x % Diagram::xGrid) -- ligne_inter_x;
-			points << QPointF(ligne_inter_x, depart.y());
-			points << QPointF(ligne_inter_x, arrivee.y());
+			// cas "3": bridge is vertical, at a shared x between depart.y()
+			// and arrivee.y() -- unnecessary exactly when depart and
+			// arrivee already share an x. Compared qRound()ed, the same
+			// rounding the bridge coordinate itself is computed with below:
+			// an exact != would miss a pair that's already grid-equal after
+			// rounding but off by a sub-pixel remainder, and still route a
+			// degenerate bridge for it.
+			if (qRound(depart.x()) != qRound(arrivee.x())) {
+				int ligne_inter_x = qRound(depart.x() + arrivee.x()) / 2;
+				while (ligne_inter_x % Diagram::xGrid) -- ligne_inter_x;
+				points << QPointF(ligne_inter_x, depart.y());
+				points << QPointF(ligne_inter_x, arrivee.y());
+			}
 		} else if ((ori_depart == Qet::South && (ori_arrivee == Qet::North || ori_arrivee == Qet::East)) || (ori_depart == Qet::West && ori_arrivee == Qet::East)) {
-			// cas "4"
-			int ligne_inter_y = qRound(depart.y() + arrivee.y()) / 2;
-			while (ligne_inter_y % Diagram::yGrid) -- ligne_inter_y;
-			points << QPointF(depart.x(), ligne_inter_y);
-			points << QPointF(arrivee.x(), ligne_inter_y);
+			// cas "4": bridge is horizontal, at a shared y between
+			// depart.x() and arrivee.x() -- unnecessary exactly when depart
+			// and arrivee already share a y. (Always true in this branch,
+			// since "descendant" requires depart.y() < arrivee.y() strictly
+			// -- kept for symmetry with the "montant" branch below.)
+			if (qRound(depart.y()) != qRound(arrivee.y())) {
+				int ligne_inter_y = qRound(depart.y() + arrivee.y()) / 2;
+				while (ligne_inter_y % Diagram::yGrid) -- ligne_inter_y;
+				points << QPointF(depart.x(), ligne_inter_y);
+				points << QPointF(arrivee.x(), ligne_inter_y);
+			}
 		} else if ((ori_depart == Qet::North || ori_depart == Qet::East) && (ori_arrivee == Qet::North || ori_arrivee == Qet::East)) {
 			points << QPointF(arrivee.x(), depart.y()); // cas "2"
 		} else {
@@ -421,17 +518,28 @@ void Conductor::generateConductorPath(const QPointF &p1, Qet::Orientation o1, co
 	} else {
 		// trajet montant
 		if ((ori_depart == Qet::West && (ori_arrivee == Qet::East || ori_arrivee == Qet::South)) || (ori_depart == Qet::North && ori_arrivee == Qet::South)) {
-			// cas "3"
-			int ligne_inter_y = qRound(depart.y() + arrivee.y()) / 2;
-			while (ligne_inter_y % Diagram::yGrid) -- ligne_inter_y;
-			points << QPointF(depart.x(), ligne_inter_y);
-			points << QPointF(arrivee.x(), ligne_inter_y);
+			// cas "3": bridge is horizontal, at a shared y between
+			// depart.x() and arrivee.x() -- unnecessary exactly when depart
+			// and arrivee already share a y (the West->East case
+			// diagnosed for #734: two stubs extended onto the same y run
+			// straight into each other, no bridge needed). Compared
+			// qRound()ed, same as the other three guards.
+			if (qRound(depart.y()) != qRound(arrivee.y())) {
+				int ligne_inter_y = qRound(depart.y() + arrivee.y()) / 2;
+				while (ligne_inter_y % Diagram::yGrid) -- ligne_inter_y;
+				points << QPointF(depart.x(), ligne_inter_y);
+				points << QPointF(arrivee.x(), ligne_inter_y);
+			}
 		} else if ((ori_depart == Qet::East && (ori_arrivee == Qet::West || ori_arrivee == Qet::North)) || (ori_depart == Qet::South && ori_arrivee == Qet::North)) {
-			// cas "4"
-			int ligne_inter_x = qRound(depart.x() + arrivee.x()) / 2;
-			while (ligne_inter_x % Diagram::xGrid) -- ligne_inter_x;
-			points << QPointF(ligne_inter_x, depart.y());
-			points << QPointF(ligne_inter_x, arrivee.y());
+			// cas "4": bridge is vertical, at a shared x between depart.y()
+			// and arrivee.y() -- unnecessary exactly when depart and
+			// arrivee already share an x.
+			if (qRound(depart.x()) != qRound(arrivee.x())) {
+				int ligne_inter_x = qRound(depart.x() + arrivee.x()) / 2;
+				while (ligne_inter_x % Diagram::xGrid) -- ligne_inter_x;
+				points << QPointF(ligne_inter_x, depart.y());
+				points << QPointF(ligne_inter_x, arrivee.y());
+			}
 		} else if ((ori_depart == Qet::West || ori_depart == Qet::North) && (ori_arrivee == Qet::West || ori_arrivee == Qet::North)) {
 			points << QPointF(depart.x(), arrivee.y()); // cas "2"
 		} else {
@@ -491,6 +599,85 @@ QPointF Conductor::extendTerminal(const QPointF &terminal, Qet::Orientation term
 	return(extended_terminal);
 }
 
+namespace {
+	/// See Conductor::outlinesLightWires(); -1 until read from the settings
+	int s_outlines_light_wires = -1;
+	/// See Conductor::drawsCoreColors(); -1 until read from the settings
+	int s_draws_core_colors = -1;
+	/// A two-colour core with no stripe length of its own gets this one,
+	/// the one a green-yellow wire picked from the colour menu gets
+	constexpr qreal core_dash_size = 10;
+
+	/**
+		@return the colour code of the cable core @p properties is, when
+		Conductor::drawsCoreColors() and the core's colour is a known one;
+		nullptr otherwise
+	*/
+	const ConductorColorCodes::Code *drawnCoreColor(const ConductorProperties &properties)
+	{
+		if (!Conductor::drawsCoreColors()) return nullptr;
+		return ConductorColorCodes::findCoreColor(
+			ConductorColorCodes::coreColor(properties));
+	}
+	/// A wire lighter than this (0 black, 1 white) gets the outline
+	constexpr qreal light_wire_lightness = 0.85;
+}
+
+/**
+	@brief Conductor::outlinesLightWires
+	@return true if a white or very pale wire is drawn with a thin black
+	outline, so it shows on a white folio. Off by default.
+*/
+bool Conductor::outlinesLightWires()
+{
+	if (s_outlines_light_wires < 0) {
+		QSettings settings;
+		s_outlines_light_wires = settings.value(
+			QStringLiteral("diagrameditor/outline_light_wires"), false).toBool();
+	}
+	return s_outlines_light_wires;
+}
+
+/**
+	@brief Conductor::setOutlinesLightWires
+	@param outline : see outlinesLightWires(); kept in the settings
+*/
+void Conductor::setOutlinesLightWires(bool outline)
+{
+	s_outlines_light_wires = outline;
+	QSettings settings;
+	settings.setValue(QStringLiteral("diagrameditor/outline_light_wires"), outline);
+}
+
+/**
+	@brief Conductor::drawsCoreColors
+	@return true if a wire which is a core of a cable is drawn in the
+	colour its cable gives that core (BK, GNYE, or "sw", "gnge" of DIN
+	47100), in place of its own colour. Off by default. Nothing is
+	stored: the wire keeps its own colour, used again once it is no
+	core any more or the setting is off.
+*/
+bool Conductor::drawsCoreColors()
+{
+	if (s_draws_core_colors < 0) {
+		QSettings settings;
+		s_draws_core_colors = settings.value(
+			QStringLiteral("diagrameditor/draw_core_colors"), false).toBool();
+	}
+	return s_draws_core_colors;
+}
+
+/**
+	@brief Conductor::setDrawsCoreColors
+	@param draw : see drawsCoreColors(); kept in the settings
+*/
+void Conductor::setDrawsCoreColors(bool draw)
+{
+	s_draws_core_colors = draw;
+	QSettings settings;
+	settings.setValue(QStringLiteral("diagrameditor/draw_core_colors"), draw);
+}
+
 /**
 	Dessine le conducteur sans antialiasing.
 	@param painter Le QPainter a utiliser pour dessiner le conducteur
@@ -499,19 +686,36 @@ QPointF Conductor::extendTerminal(const QPointF &terminal, Qet::Orientation term
 */
 void Conductor::paint(QPainter *painter, const QStyleOptionGraphicsItem *options, QWidget *qw)
 {
-	Q_UNUSED(qw);
+		//Nothing to draw between two terminals on the same point: the
+		//path would be the two terminals' stubs, drawn over their symbols
+	if (endsTouch())
+		return;
 	painter -> save();
 	painter -> setRenderHint(QPainter::Antialiasing, false);
 
 		// Set the color of conductor
-	QColor final_conductor_color(m_properties.color);
-	if (must_highlight_ == Normal) {
-		final_conductor_color = QColor::fromRgb(69, 137, 255, 255);
+		//In the dark mode a red pick and a blue highlight would look like
+		//the red and light blue conductors around them
+	const QET::Palette::SheetInk sheet_ink = PaletteGraphicsView::paintingInk(qw);
+	PotentialType potential_type;
+	const bool typed = potentialTypeFormat(&potential_type);
+		//A core of a cable takes the colour of its core, when asked for;
+		//a potential type, which the project draws from, still wins
+	const ConductorColorCodes::Code *core = typed ? nullptr : drawnCoreColor(m_properties);
+	QColor final_conductor_color(typed ? potential_type.color
+								 : core ? core->color : m_properties.color);
+		//False when a highlight, alert or selection colour replaces it
+	bool own_colour = false;
+	if (m_preview) {
+		final_conductor_color = QColor(160, 160, 160);
+	} else if (must_highlight_ == Normal) {
+		final_conductor_color = QET::Palette::highlightColor(sheet_ink);
 	} else if (must_highlight_ == Alert) {
 		final_conductor_color =QColor::fromRgb(255, 69, 0, 255);
 	} else if (isSelected()) {
-		final_conductor_color = Qt::red;
+		final_conductor_color = QET::Palette::pickedColor(sheet_ink);
 	} else {
+		own_colour = true;
 		if (Diagram *parent_diagram = diagram()) {
 			if (!parent_diagram -> drawColoredConductors()) {
 				final_conductor_color = Qt::black;
@@ -520,38 +724,86 @@ void Conductor::paint(QPainter *painter, const QStyleOptionGraphicsItem *options
 	}
 
 		//Draw the conductor bigger when is hovered
-	conductor_pen.setWidthF(m_mouse_over? (m_properties.cond_size) +4 : (m_properties.cond_size));
+		//drawnWidth() is this, for the check of line widths
+	const qreal cond_size = typed ? potential_type.width : m_properties.cond_size;
+	conductor_pen.setWidthF(m_mouse_over? cond_size +4 : cond_size);
 
 		//Set the QPen and QBrush to the QPainter
 	painter -> setBrush(conductor_brush);
 	QPen final_conductor_pen = conductor_pen;
 
-		//Set the conductor style
+		//Set the conductor style. Qt's own dashes (4 on, 2 off) leave
+		//gaps too short to tell a dashed or a dash-dotted conductor from
+		//a solid one at a normal zoom, so these two get longer gaps
 	final_conductor_pen.setColor(final_conductor_color);
-	final_conductor_pen.setStyle(m_properties.style);
+	const Qt::PenStyle cond_style = typed ? potential_type.style : m_properties.style;
+		//The type says how the line looks, so the conductor's own pattern
+		//stays stored but is not applied
+	const bool custom_pattern = !typed && m_properties.m_dash_pattern.apply(
+				final_conductor_pen, m_properties.style);
+	if (!custom_pattern)
+	{
+		if (cond_style == Qt::DashLine)
+			final_conductor_pen.setDashPattern({5, 4});
+		else if (cond_style == Qt::DashDotLine)
+			final_conductor_pen.setDashPattern({6, 4, 1, 4});
+		else
+			final_conductor_pen.setStyle(cond_style);
+	}
 	final_conductor_pen.setJoinStyle(Qt::SvgMiterJoin); // better rendering with dot
 
-		//Use a cosmetic line, below a certain zoom
-	if (options && options->levelOfDetailFromTransform(painter->worldTransform()) < 0.5)
+		//Use a cosmetic line, below a certain zoom. A custom pattern is
+		//in drawing units, which a cosmetic pen cannot follow
+	if (!custom_pattern && options && options->levelOfDetailFromTransform(painter->worldTransform()) < 0.5)
 	{
 		final_conductor_pen.setCosmetic(true);
 	}
 
 	painter -> setPen(final_conductor_pen);
 
-		//Draw the conductor
-	painter -> drawPath(path());
-		//Draw the second color
-	if(m_properties.m_bicolor)
+		//Draw the conductor, with a hop at each crossing if the project asks for them
+	const QPainterPath painted_path = paintedPath();
+		//A white wire is invisible on a white folio: draw a black line,
+		//one unit wider on each side, under it. Only for the wire's own
+		//colour, not a highlight or selection colour
+	const bool outlined = outlinesLightWires() && own_colour
+			&& final_conductor_color.lightnessF() > light_wire_lightness;
+	if (outlined)
 	{
-		final_conductor_pen.setColor(m_properties.m_color_2);
+		QPen outline_pen = final_conductor_pen;
+		outline_pen.setColor(Qt::black);
+		const qreal wire_width = final_conductor_pen.widthF();
+		outline_pen.setWidthF(wire_width + 2);
+			//A dash pattern is in pen widths: keep the dashes where the
+			//wire's own are, so a dashed wire stays dashed
+		if (outline_pen.style() != Qt::SolidLine && wire_width > 0)
+		{
+			QVector<qreal> pattern = final_conductor_pen.dashPattern();
+			for (qreal &length : pattern)
+				length *= wire_width / (wire_width + 2);
+			outline_pen.setDashPattern(pattern);
+		}
+		painter->save();
+		painter->setPen(outline_pen);
+		painter->drawPath(painted_path);
+		painter->restore();
+		painter->setPen(final_conductor_pen);
+	}
+	painter -> drawPath(painted_path);
+		//Draw the second color
+	const bool bicolor = core ? core->isTwoColour() : m_properties.m_bicolor;
+	if (bicolor && !typed)
+	{
+		final_conductor_pen.setColor(core ? core->color_2 : m_properties.m_color_2);
 		final_conductor_pen.setStyle(Qt::CustomDashLine);
+		const qreal dash_size = core && m_properties.m_dash_size < 2
+				? core_dash_size : m_properties.m_dash_size;
 		QVector<qreal> dash_pattern;
-		dash_pattern << m_properties.m_dash_size << m_properties.m_dash_size *2;
+		dash_pattern << dash_size << dash_size *2;
 		final_conductor_pen.setDashPattern(dash_pattern);
 		painter->save();
 		painter->setPen(final_conductor_pen);
-		painter->drawPath(path());
+		painter->drawPath(painted_path);
 		painter->restore();
 	}
 
@@ -569,12 +821,28 @@ void Conductor::paint(QPainter *painter, const QStyleOptionGraphicsItem *options
 	QList<QPointF> junctions_list = junctions();
 	if (!junctions_list.isEmpty()) {
 		final_conductor_pen.setStyle(Qt::SolidLine);
+		if (outlined) final_conductor_pen.setColor(Qt::black);
 		QBrush junction_brush(final_conductor_color, Qt::SolidPattern);
 		painter -> setPen(final_conductor_pen);
 		painter -> setBrush(junction_brush);
 		painter -> setRenderHint(QPainter::Antialiasing, true);
+			// The junction dot has to read as a dot on top of the conductor
+			// that carries it, so it scales with the conductor width instead
+			// of being a fixed 3.0 across: on a wide conductor a 3.0 dot is
+			// narrower than the line and simply disappears (bugtracker #108).
+			//
+			// Floored at the historic 3.0 so nothing changes for the default
+			// width of 1.0 or anything thinner -- only the wide conductors
+			// the report is about are affected. m_properties.cond_size is
+			// used rather than the pen, whose width is inflated by 4 while
+			// the mouse is over the conductor.
+		const qreal junction_diameter = qMax(3.0, 3.0 * cond_size);
+		const qreal junction_radius = junction_diameter / 2.0;
 		foreach(QPointF point, junctions_list) {
-			painter -> drawEllipse(QRectF(point.x() - 1.5, point.y() - 1.5, 3.0, 3.0));
+			painter -> drawEllipse(QRectF(point.x() - junction_radius,
+						      point.y() - junction_radius,
+						      junction_diameter,
+						      junction_diameter));
 		}
 	}
 
@@ -651,6 +919,8 @@ void Conductor::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) {
 void Conductor::mousePressEvent(QGraphicsSceneMouseEvent *event)
 {
 	QGraphicsObject::mousePressEvent(event);
+	m_last_press.start();
+	m_last_press_pos = event->scenePos();
 
 	if (event->modifiers() & Qt::ControlModifier)
 		setSelected(!isSelected());
@@ -712,6 +982,7 @@ QVariant Conductor::itemChange(GraphicsItemChange change, const QVariant &value)
 	}
 	else if (change == QGraphicsItem::ItemSceneHasChanged)
 	{
+		conductorGeometryChanged();
 		calculateTextItemPosition();
 
 		if(!scene())
@@ -724,6 +995,10 @@ QVariant Conductor::itemChange(GraphicsItemChange change, const QVariant &value)
 	}
 	else if (change == QGraphicsItem::ItemPositionHasChanged && isSelected()) {
 		adjustHandlerPos();
+	}
+	else if (change == QGraphicsItem::ItemScenePositionHasChanged) {
+		storeLayout();
+		conductorGeometryChanged();
 	}
 
 	return(QGraphicsObject::itemChange(change, value));
@@ -749,7 +1024,20 @@ bool Conductor::sceneEventFilter(QGraphicsItem *watched, QEvent *event)
 			{
 				if(event->type() == QEvent::GraphicsSceneMousePress) //Click
 				{
-					handlerMousePressEvent(qghi, static_cast<QGraphicsSceneMouseEvent *>(event));
+					auto *mouse = static_cast<QGraphicsSceneMouseEvent *>(event);
+						//The first click selected the wire and showed this
+						//handle under the pointer; Qt then hands the second
+						//click of the double-click to the handle as a plain
+						//press. It is still a double-click on the wire.
+					if (m_last_press.isValid()
+							&& m_last_press.elapsed() < QApplication::doubleClickInterval()
+							&& QLineF(m_last_press_pos, mouse->scenePos()).length() < 4.0)
+					{
+						m_last_press.invalidate();
+						editProperty();
+						return true;
+					}
+					handlerMousePressEvent(qghi, mouse);
 					return true;
 				}
 				else if(event->type() == QEvent::GraphicsSceneMouseMove) //Move
@@ -916,6 +1204,10 @@ QRectF Conductor::boundingRect() const
 */
 QPainterPath Conductor::shape() const
 {
+		//Not drawn (see paint()), so not to be clicked either: a click
+		//there goes to the symbols
+	if (endsTouch())
+		return QPainterPath();
 	QPainterPathStroker pps;
 	pps.setWidth(m_mouse_over? 5 : 1);
 	pps.setJoinStyle(conductor_pen.joinStyle());
@@ -923,6 +1215,18 @@ QPainterPath Conductor::shape() const
 	QPainterPath shape_(pps.createStroke(path()));
 
 	return shape_;
+}
+
+/**
+	@brief Conductor::endsTouch
+	@return true when the two terminals this conductor joins are on the
+	same point, as when two symbols are placed against each other: the
+	conductor connects them but is not drawn.
+*/
+bool Conductor::endsTouch() const
+{
+	return terminal1 && terminal2
+			&& terminal1->dockConductor() == terminal2->dockConductor();
 }
 
 /**
@@ -1005,8 +1309,28 @@ void Conductor::pointsToSegments(const QList<QPointF>& points_list) {
 */
 bool Conductor::fromXml(QDomElement &dom_element)
 {
-	setPos(dom_element.attribute("x", nullptr).toDouble(),
-		   dom_element.attribute("y", nullptr).toDouble());
+	const QUuid old_uuid = m_uuid;
+		//Older project files have no conductor uuid attribute at all --
+		//generate one on load, same treatment terminal uuids got when
+		//that field was introduced (see terminal1/terminal2 handling in
+		//toXml() below).
+	m_uuid = QUuid(dom_element.attribute(QStringLiteral("uuid")));
+	m_persist_uuid = !m_uuid.isNull();
+	if (m_uuid.isNull()) {
+			//Absent, empty or malformed: mint one. A null uuid is not a usable
+			//identity -- every conductor carrying one would collide with every
+			//other on the conductor table's primary key. It's runtime-only,
+			//though: toXml() must not write it back out, or a legacy file
+			//with no conductor uuids gets a freshly different one on every
+			//single load-and-resave (see #754).
+		m_uuid = QUuid::createUuid();
+	}
+	uuidChanged(old_uuid);
+
+		//"nan" and "inf" parse as numbers; a non-finite position is kept at 0
+	const qreal x = dom_element.attribute("x", nullptr).toDouble();
+	const qreal y = dom_element.attribute("y", nullptr).toDouble();
+	setPos(qIsFinite(x) ? x : 0, qIsFinite(y) ? y : 0);
 
 	bool retval = pathFromXml(dom_element);
 
@@ -1015,14 +1339,29 @@ bool Conductor::fromXml(QDomElement &dom_element)
 	pr.fromXml(dom_element);
 
 		//Load Sequential Values
-	if (dom_element.hasAttribute("sequ_1") || dom_element.hasAttribute("sequf_1") || dom_element.hasAttribute("seqt_1") || dom_element.hasAttribute("seqtf_1") || dom_element.hasAttribute("seqh_1") || dom_element.hasAttribute("sequf_1"))
+	if (dom_element.hasAttribute("sequ_1") || dom_element.hasAttribute("sequf_1") || dom_element.hasAttribute("seqt_1") || dom_element.hasAttribute("seqtf_1") || dom_element.hasAttribute("seqh_1") || dom_element.hasAttribute("seqhf_1"))
 		ConductorXmlRetroCompatibility::loadSequential(dom_element, this);
 	else
 		m_autoNum_seq.fromXml(dom_element.firstChildElement("sequentialNumbers"));
 
 	m_freeze_label = dom_element.attribute("freezeLabel") == "true" ? true : false;
+		//Automatic only in a project that keeps automatic connections up
+		//to date: elsewhere the wire could never be selected nor removed
+		//(#1837), as in files saved before that was checked, or a copy
+		//pasted from such a project
+	setAutomatic(dom_element.attribute(QStringLiteral("automatic")) == QLatin1String("true")
+				 && diagram() && diagram()->project()
+				 && diagram()->project()->liveAutoConnect());
 
+		//Changed through the project database while its folio was not
+		//built (lazy folios): the change, not what the file says
+	if (diagram() && diagram()->project())
+		if (const auto edited = diagram()->project()->dataBase()->takeUnbuiltWireEdit(m_uuid))
+			pr = *edited;
 	setProperties(pr);
+	storeLayout();
+	storePath();
+	storeSequence();
 
 	return retval;
 }
@@ -1035,19 +1374,27 @@ bool Conductor::fromXml(QDomElement &dom_element)
 	@param table_adr_id :
 	Hash stockant les correspondances entre les ids des
 	bornes dans le document XML et leur adresse en memoire
+	@param shared_uuids : uuids carried by more than one symbol of the
+	folio. An end on such a symbol is written by its terminal id, as for a
+	terminal without uuid: by uuid it would reopen on the first symbol
+	carrying it (#1408).
 	@return Un element XML representant le conducteur
 */
 QDomElement Conductor::toXml(QDomDocument &dom_document,
 				 QHash<Terminal *,
-				 int> &table_adr_id) const
+				 int> &table_adr_id,
+				 const QSet<QUuid> &shared_uuids) const
 {
 	QDomElement dom_element = dom_document.createElement("conductor");
 
+	if (m_persist_uuid)
+		dom_element.setAttribute("uuid", m_uuid.toString());
 	dom_element.setAttribute("x", QString::number(pos().x()));
 	dom_element.setAttribute("y", QString::number(pos().y()));
 	
 	// Terminal is uniquely identified by the uuid of the terminal and the element
-	if (terminal1->uuid().isNull()) {
+	if (terminal1->uuid().isNull()
+		|| shared_uuids.contains(terminal1->parentElement()->uuid())) {
 		// legacy method to identify the terminal
 		dom_element.setAttribute("terminal1", table_adr_id.value(terminal1)); // for backward compatibility
 	} else {
@@ -1058,12 +1405,13 @@ QDomElement Conductor::toXml(QDomDocument &dom_document,
 		} else {
 			dom_element.setAttribute("element1_linked", terminal1->parentElement()->linkedElements().last()->actualLabel());
 		}
-		dom_element.setAttribute("element1_name", terminal1->parentElement()->name());
+		dom_element.setAttribute("element1_name", terminal1->parentElement()->englishName());
 		dom_element.setAttribute("terminal1", terminal1->uuid().toString());
 		dom_element.setAttribute("terminalname1", terminal1->name());
 	}
 
-	if (terminal2->uuid().isNull()) {
+	if (terminal2->uuid().isNull()
+		|| shared_uuids.contains(terminal2->parentElement()->uuid())) {
 		// legacy method to identify the terminal
 		dom_element.setAttribute("terminal2", table_adr_id.value(terminal2)); // for backward compatibility
 	} else {
@@ -1074,11 +1422,13 @@ QDomElement Conductor::toXml(QDomDocument &dom_document,
 		} else {
 			dom_element.setAttribute("element2_linked", terminal2->parentElement()->linkedElements().last()->actualLabel());
 		}
-		dom_element.setAttribute("element2_name", terminal2->parentElement()->name());
+		dom_element.setAttribute("element2_name", terminal2->parentElement()->englishName());
 		dom_element.setAttribute("terminal2", terminal2->uuid().toString());
 		dom_element.setAttribute("terminalname2", terminal2->name());
 	}
 	dom_element.setAttribute("freezeLabel", m_freeze_label? "true" : "false");
+	if (m_automatic)
+		dom_element.setAttribute(QStringLiteral("automatic"), QStringLiteral("true"));
 
 	// on n'exporte les segments du conducteur que si ceux-ci ont
 	// ete modifies par l'utilisateur
@@ -1099,7 +1449,7 @@ QDomElement Conductor::toXml(QDomDocument &dom_document,
 	dom_element.appendChild(dom_seq);
 
 		// Export the properties and text
-	m_properties. toXml(dom_element);
+	properties().toXml(dom_element);
 	if(m_text_item->wasMovedByUser())
 	{
 		dom_element.setAttribute("userx", QString::number(m_text_item->pos().x()));
@@ -1133,7 +1483,10 @@ bool Conductor::pathFromXml(const QDomElement &e) {
 		// cette longueur doit etre un reel
 		bool ok;
 		qreal segment_length = current_segment.attribute("length").toDouble(&ok);
-		if (!ok) continue;
+			// toDouble() accepts "nan" and "inf". A NaN length would also pass
+			// the coherence check below (every comparison with NaN is false)
+			// and turn the whole path into NaN.
+		if (!ok || !qIsFinite(segment_length)) continue;
 
 		if (current_segment.attribute("orientation") == "horizontal") {
 			segments_x << segment_length;
@@ -1231,6 +1584,74 @@ const QList<ConductorSegment *> Conductor::segmentsList() const
 }
 
 /**
+	@brief Conductor::moveSegment
+	Move one segment of this conductor by (dx, dy), the same primitive
+	handlerMouseMoveEvent()/handlerMouseReleaseEvent() apply on a manual
+	drag -- moveX()/moveY() each silently no-op on the wrong axis or a
+	static (terminal-anchored) segment, so both are always called and
+	whichever applies takes effect. Unlike a drag this commits the whole
+	move as a single undo step.
+	@param index a segmentsList() index
+	@param dx @param dy the movement, in the diagram's own coordinates
+	@return false if index is out of range
+*/
+bool Conductor::moveSegment(int index, qreal dx, qreal dy)
+{
+	const QList<ConductorSegment *> segs = segmentsList();
+	if (index < 0 || index >= segs.count()) return false;
+
+	before_mov_text_pos_ = m_text_item->pos();
+	ConductorSegment *seg = segs.at(index);
+	seg->moveX(dx);
+	seg->moveY(dy);
+	modified_path = true;
+	segmentsToPath();
+	calculateTextItemPosition();
+	saveProfile();
+	return true;
+}
+
+/**
+	@brief Conductor::setPathPoints
+	Replace this conductor's path by the one through @p scene_points, and
+	push one undo step for it -- the same ChangeConductorCommand a manual
+	handle drag or moveSegment() pushes, so the path is saved as a
+	modified one and survives a reload.
+	@param scene_points in scene coordinates, from terminal1's docking
+	point to terminal2's, every segment horizontal or vertical
+	@return false, changing nothing, if the points do not make such a path
+*/
+bool Conductor::setPathPoints(const QList<QPointF> &scene_points)
+{
+	if (scene_points.size() < 2 || !terminal1 || !terminal2) return false;
+	const auto isNear = [](const QPointF &a, const QPointF &b) {
+		return qAbs(a.x() - b.x()) < 0.5 && qAbs(a.y() - b.y()) < 0.5;
+	};
+	if (!isNear(scene_points.first(), terminal1->dockConductor()) ||
+		!isNear(scene_points.last(), terminal2->dockConductor()))
+		return false;
+	QList<QPointF> points;
+	for (int i = 0; i < scene_points.size(); ++i) {
+		const QPointF p = scene_points.at(i);
+		if (i && qAbs(p.x() - scene_points.at(i - 1).x()) > 0.01
+			  && qAbs(p.y() - scene_points.at(i - 1).y()) > 0.01)
+			return false;
+		points << mapFromScene(p);
+	}
+		// A two-point path has nothing to segment between: let the
+		// application draw it, as for a conductor with no profile.
+	if (points.size() < 3) return false;
+
+	before_mov_text_pos_ = m_text_item->pos();
+	pointsToSegments(points);
+	modified_path = true;
+	segmentsToPath();
+	calculateTextItemPosition();
+	saveProfile();
+	return true;
+}
+
+/**
 	@brief Conductor::length
 	@return the length of this conductor
 */
@@ -1323,6 +1744,85 @@ QPointF Conductor::posForText(Qt::Orientations &flag)
 }
 
 /**
+	@brief Conductor::updateTextVisibility
+	Show the text of this conductor if its properties ask for it and wire
+	numbers are not hidden (View > Show). With "one text per potential",
+	call calculateTextItemPosition() afterwards: it hides all texts of the
+	potential but the longest conductor's.
+*/
+void Conductor::updateTextVisibility()
+{
+	ShownKinds::setVisible(m_text_item,
+						   m_properties.type == ConductorProperties::Multi
+						   && m_properties.m_show_text
+						   && !hidesPlaceholder()
+						   && !markReplacesText());
+}
+
+/**
+	@brief Conductor::markReplacesText
+	@return true when the stroke with colour and section is shown and its
+	properties ask it to stand in for the conductor's text
+*/
+bool Conductor::markReplacesText() const
+{
+	return m_properties.m_definition_mark && m_properties.m_definition_mark_hides_text;
+}
+
+/**
+	@brief Conductor::hidesPlaceholder
+	@return true for an automatic wire whose text is only QElectroTech's
+	placeholder "_" or nothing: it would stand beside every bridge and
+	corner the automatic connections make (as a "|" on an upright wire).
+	Such a wire shows no text; one given a text of its own shows it.
+*/
+bool Conductor::hidesPlaceholder() const
+{
+	if (!m_automatic)
+		return false;
+	const QString text = m_text_item->toPlainText().trimmed();
+	return text.isEmpty() || text == QLatin1String("_");
+}
+
+/**
+	@brief Conductor::followDrawingStandard
+	Put the text of each of @p conductors on the side the drawing standard
+	asks for, where it is still on the side of the other one
+	(@sa ConductorProperties::followDrawingStandard): above and to the
+	left for IEC (@p iec). A text the user moved stays where it is.
+	@return one undo command for all the conductors changed, not yet
+	done, or nullptr when none changes
+*/
+QUndoCommand *Conductor::followDrawingStandard(
+		const QList<Conductor *> &conductors, bool iec)
+{
+	auto *undo = new QUndoCommand();
+	int changed = 0;
+	for (Conductor *conductor : conductors)
+	{
+		if (!conductor)
+			continue;
+		ConductorProperties properties = conductor->properties();
+		if (!properties.followDrawingStandard(iec))
+			continue;
+		QVariant old_value, new_value;
+		old_value.setValue(conductor->properties());
+		new_value.setValue(properties);
+		new QPropertyUndoCommand(conductor, "properties",
+								 old_value, new_value, undo);
+		++changed;
+	}
+	if (!changed)
+	{
+		delete undo;
+		return nullptr;
+	}
+	undo->setText(tr("Move the texts of %n wire(s) to the IEC side",
+				   "undo caption", changed));
+	return undo;
+}
+
+/**
 	@brief Conductor::calculateTextItemPosition
 	Move the text at middle of conductor (if is vertical or horizontal)
 	otherwise, move conductor at the middle of the longest segment of conductor.
@@ -1330,6 +1830,8 @@ QPointF Conductor::posForText(Qt::Orientations &flag)
 */
 void Conductor::calculateTextItemPosition()
 {
+	updateDefinitionMark();
+	updateEndLabels();
 	if (!m_text_item || !diagram() || m_properties.type != ConductorProperties::Multi)
 		return;
 
@@ -1349,10 +1851,11 @@ void Conductor::calculateTextItemPosition()
 
 			//At this point this conductor is the longest conductor we hide all text of conductor_list
 		foreach (Conductor *c, relatedPotentialConductors(false)) {
-					c -> textItem() -> setVisible(false);
+					ShownKinds::setVisible(c -> textItem(), false);
 		}
-			//Make sure text item is visible
-		m_text_item -> setVisible(true);
+			//Make sure text item is visible, unless wire numbers are hidden
+			//(View > Show)
+		ShownKinds::setVisible(m_text_item, !hidesPlaceholder() && !markReplacesText());
 	}
 
 		//position
@@ -1371,6 +1874,7 @@ void Conductor::calculateTextItemPosition()
 			//Position and rotation of text is calculated.
 		Qt::Orientations rotation;
 		QPointF text_pos = posForText(rotation);
+		const QPointF anchor = text_pos;
 
 		if (!m_text_item -> wasRotatedByUser())
 		{
@@ -1417,8 +1921,275 @@ void Conductor::calculateTextItemPosition()
 					return; //avoid infinite loop
 			}
 		}
+			//IEC 61082-1 (7.1.3.5): a text must not cross a line
+		if (diagram()->project() && diagram()->project()->wireTextsClear())
+			slideTextOffOtherWires(anchor, rotation);
+	}
+		//and this conductor must not lie over the texts of the others
+	if (diagram()->project() && diagram()->project()->wireTextsClear())
+		placeTextsCrossed();
+}
+
+namespace {
+		/// Whether one of the drawn segments of @p conductor, in the
+		/// scene, crosses or touches @p rect
+	bool segmentsCross(const Conductor *conductor, const QRectF &rect)
+	{
+		if (conductor->endsTouch())
+			return false;
+		for (ConductorSegment *segment : conductor->segmentsList())
+		{
+			const QPointF a = conductor->mapToScene(segment->firstPoint());
+			const QPointF b = conductor->mapToScene(segment->secondPoint());
+			if (qMax(a.x(), b.x()) < rect.left() || qMin(a.x(), b.x()) > rect.right()
+				|| qMax(a.y(), b.y()) < rect.top() || qMin(a.y(), b.y()) > rect.bottom())
+				continue;
+			return true;
+		}
+		return false;
+	}
+
+		/// Set while the texts crossed by a wire are placed again, so that
+		/// placing them does not in turn place others
+	bool placing_crossed_texts = false;
+}
+
+/**
+	@brief Conductor::textCrossesOtherWires
+	@return true when the written part of this conductor's text crosses or
+	touches a drawn wire of another potential on its folio. A text may lie
+	over the wires of its own potential, which have the same number.
+	@param potential : the conductors of this one's potential, worked out
+	on the first need and kept for the next call
+*/
+bool Conductor::textCrossesOtherWires(
+		std::optional<QSet<Conductor *>> &potential)
+{
+	if (!diagram() || !m_text_item)
+		return false;
+	const QRectF rect = m_text_item->mapRectToScene(
+				m_text_item->writtenRect()).adjusted(-1, -1, 1, 1);
+		//The drawn lines, not shape(): that one is wider under the mouse
+	for (QGraphicsItem *item
+		 : diagram()->items(rect, Qt::IntersectsItemBoundingRect))
+	{
+		auto *other = qgraphicsitem_cast<Conductor *>(item);
+		if (!other || other == this || !segmentsCross(other, rect))
+			continue;
+			//Worked out only when needed: it walks the whole potential
+		if (!potential)
+			potential = relatedPotentialConductors(false);
+		if (!potential->contains(other))
+			return true;
+	}
+	return false;
+}
+
+/**
+	@brief Conductor::placeTextsCrossed
+	With the texts kept off other wires, place again the texts placed
+	automatically that this conductor now crosses: those of wires drawn
+	before it, or that it was moved over.
+*/
+void Conductor::placeTextsCrossed()
+{
+	if (placing_crossed_texts || !diagram() || endsTouch())
+		return;
+	const QRectF bounds = mapToScene(path().boundingRect()).boundingRect()
+			.adjusted(-1, -1, 1, 1);
+	QList<Conductor *> crossed;
+	for (QGraphicsItem *item
+		 : diagram()->items(bounds, Qt::IntersectsItemBoundingRect))
+	{
+		auto *text = qgraphicsitem_cast<ConductorTextItem *>(item);
+		if (!text || text->wasMovedByUser() || !text->isVisible())
+			continue;
+		Conductor *owner = text->parentConductor();
+		if (!owner || owner == this || crossed.contains(owner))
+			continue;
+		if (segmentsCross(this, text->mapRectToScene(text->writtenRect())
+						  .adjusted(-1, -1, 1, 1)))
+			crossed << owner;
+	}
+	placing_crossed_texts = true;
+	for (Conductor *owner : crossed)
+		owner->calculateTextItemPosition();
+	placing_crossed_texts = false;
+}
+
+/**
+	@brief Conductor::slideTextOffOtherWires
+	When the text placed automatically crosses another wire, slide it along
+	the straight stretch of this conductor it stands beside, 5 px at a
+	time on either side, to the nearest place where it crosses none and
+	stays beside the stretch. With no such place it stays where it was.
+	@param anchor : the point of the conductor the text was placed at
+	@param orientation : of the stretch the text stands beside
+*/
+void Conductor::slideTextOffOtherWires(const QPointF &anchor,
+									   Qt::Orientations orientation)
+{
+	std::optional<QSet<Conductor *>> potential;
+	if (!m_text_item->isVisible()
+		|| m_text_item->toPlainText().trimmed().isEmpty()
+		|| !textCrossesOtherWires(potential))
+		return;
+	const bool horizontal = orientation == Qt::Horizontal;
+	const auto along = [horizontal](const QPointF &p) {
+		return horizontal ? p.x() : p.y();
+	};
+	const auto across = [horizontal](const QPointF &p) {
+		return horizontal ? p.y() : p.x();
+	};
+		//The stretch: the segment under the anchor and those in line
+		//with it on either side
+	const auto inLine = [&](ConductorSegment *segment) {
+		return segment
+			&& (horizontal ? segment->isHorizontal() : segment->isVertical())
+			&& qAbs(across(segment->firstPoint()) - across(anchor)) <= 0.5;
+	};
+	ConductorSegment *under = nullptr;
+	for (ConductorSegment *segment : segmentsList())
+	{
+		const qreal a = along(segment->firstPoint());
+		const qreal b = along(segment->secondPoint());
+		if (inLine(segment) && along(anchor) >= qMin(a, b) - 0.5
+			&& along(anchor) <= qMax(a, b) + 0.5)
+		{
+			under = segment;
+			break;
+		}
+	}
+	if (!under)
+		return;
+	qreal low = along(under->firstPoint());
+	qreal high = low;
+	const auto take = [&](ConductorSegment *segment) {
+		const qreal a = along(segment->firstPoint());
+		const qreal b = along(segment->secondPoint());
+		low = qMin(low, qMin(a, b));
+		high = qMax(high, qMax(a, b));
+	};
+	take(under);
+	for (ConductorSegment *other = under->previousSegment() ; inLine(other) ;
+		 other = other->previousSegment())
+		take(other);
+	for (ConductorSegment *other = under->nextSegment() ; inLine(other) ;
+		 other = other->nextSegment())
+		take(other);
+
+	const QPointF start = m_text_item->pos();
+	const QRectF written = m_text_item->mapRectToParent(
+				m_text_item->writtenRect());
+	const qreal min_shift = low - along(written.topLeft());
+	const qreal max_shift = high - along(written.bottomRight());
+	const qreal step = 5;
+	const int steps = qCeil(qMax(qAbs(min_shift), qAbs(max_shift)) / step);
+	for (int k = 1 ; k <= steps ; ++k)
+	{
+		for (const qreal shift : {k * step, -k * step})
+		{
+			if (shift < min_shift || shift > max_shift)
+				continue;
+			m_text_item->setPos(start + (horizontal ? QPointF(shift, 0)
+													: QPointF(0, shift)));
+			if (!textCrossesOtherWires(potential))
+				return;
+		}
+	}
+	m_text_item->setPos(start);
+}
+
+/**
+	@brief Conductor::cornerChain
+	@return this conductor and those joined to it through corners only,
+	with the same colour and section: one run of wire, ending at a
+	terminal of anything else (a T-junction, a device) or where the wire
+	changes
+*/
+QList<Conductor *> Conductor::cornerChain()
+{
+	QList<Conductor *> chain {this};
+	for (int i = 0 ; i < chain.size() ; ++i)
+	{
+		Conductor *c = chain.at(i);
+		for (Terminal *end : {c->terminal1, c->terminal2})
+		{
+			if (!end || !end->parentElement() || !end->parentElement()->isCorner())
+				continue;
+			for (Terminal *other : end->parentElement()->terminals())
+				for (Conductor *next : other->conductors())
+					if (!chain.contains(next)
+					    && next->m_properties.m_wire_color == c->m_properties.m_wire_color
+					    && next->m_properties.m_wire_section == c->m_properties.m_wire_section)
+						chain << next;
+		}
+	}
+	return chain;
+}
+
+/**
+	@brief Conductor::updateDefinitionMark
+	Show, move or remove the stroke with this conductor's colour and
+	section, as its properties ask. A run turned by corners shows one
+	stroke, on its longest conductor that asks for one.
+*/
+void Conductor::updateDefinitionMark()
+{
+		//Taken off the folio: its terminals no longer list it, the run it
+		//was part of shows its stroke on another conductor
+	if (!scene()) {
+		delete m_definition_mark;
+		m_definition_mark = nullptr;
+		const QList<Conductor *> run = cornerChain();
+		for (Conductor *c : run)
+			if (c != this && c->scene())
+				c->updateDefinitionMark();
+		return;
+	}
+	const auto wants = [](const Conductor *c) {
+		return c->m_properties.m_definition_mark
+			&& c->m_properties.type == ConductorProperties::Multi;
+	};
+	Conductor *shown = nullptr;
+	const QList<Conductor *> chain = cornerChain();
+	for (Conductor *c : chain)
+		if (wants(c) && (!shown || c->length() > shown->length()))
+			shown = c;
+
+	for (Conductor *c : chain)
+	{
+		if (c != shown) {
+			delete c->m_definition_mark;
+			c->m_definition_mark = nullptr;
+		} else if (!c->m_definition_mark) {
+			c->m_definition_mark = new ConductorDefinitionMark(c);
+		} else {
+			c->m_definition_mark->refresh();
+		}
 	}
 }
+
+/**
+	@brief Conductor::updateEndLabels
+	Show, refresh or remove the conductor's text at each of its ends, as
+	its properties ask.
+*/
+void Conductor::updateEndLabels()
+{
+	const bool wanted = scene() && m_text_item
+			&& m_properties.m_end_labels
+			&& m_properties.type == ConductorProperties::Multi;
+	if (!wanted) {
+		delete m_end_labels;
+		m_end_labels = nullptr;
+	} else if (!m_end_labels) {
+		m_end_labels = new ConductorEndLabels(this);
+	} else {
+		m_end_labels->refresh();
+	}
+}
+
 
 /**
 	Sauvegarde le profil courant du conducteur pour l'utiliser ulterieurement
@@ -1471,9 +2242,11 @@ void Conductor::setProfile(const ConductorProfile &cp, Qt::Corner path_type) {
 		if (conductor_profiles[path_type].isNull()) {
 			generateConductorPath(terminal1 -> dockConductor(), terminal1 -> orientation(), terminal2 -> dockConductor(), terminal2 -> orientation());
 			modified_path = false;
+			storePath();
 		} else {
 			updateConductorPath(terminal1 -> dockConductor(), terminal1 -> orientation(), terminal2 -> dockConductor(), terminal2 -> orientation());
 			modified_path = true;
+			storePath();
 		}
 		if (type() == ConductorProperties::Multi) {
 			calculateTextItemPosition();
@@ -1504,7 +2277,8 @@ void Conductor::refreshText()
 		{
 			if (diagram())
 			{
-				QString text = autonum::AssignVariables::formulaToLabel(m_properties.m_formula, m_autoNum_seq, diagram(), nullptr, this);
+				autonum::sequentialNumbers numbers = m_autoNum_seq;
+				QString text = autonum::AssignVariables::formulaToLabel(m_properties.m_formula, numbers, diagram(), nullptr, this);
 				m_properties.text = text;
 				m_text_item->setPlainText(text);
 			}
@@ -1513,6 +2287,7 @@ void Conductor::refreshText()
 				m_properties.text = m_properties.m_formula;
 				m_text_item->setPlainText(m_properties.text);
 			}
+			storeProperties();
 		}
 		else
 		{
@@ -1528,6 +2303,7 @@ void Conductor::setPath(const QPainterPath &path)
 
 	prepareGeometryChange();
 	m_path = path;
+	conductorGeometryChanged();
 	update();
 }
 
@@ -1537,7 +2313,7 @@ QPainterPath Conductor::path() const
 }
 
 /**
-	@brief Conductor::setPropertiesToPotential
+	@brief Conductor::setPropertyToPotential
 	@param property
 	@param only_text
 	Set property to conductor and every conductors in
@@ -1546,21 +2322,44 @@ QPainterPath Conductor::path() const
 	function and tension/protocol is set
 	to other conductor in the same potential,
 	the other values of property stay unmodified
+
+	A name written over the potential stays on the folio it is written on
+	in a project chaining its reports by the wire function
+	(QETProject::chainsByWireFunction): the folio report links of the
+	potential go before the name is written
+	(QETProject::dissolveReportLinksOfPotential) and the chaining makes
+	them again with the new name (QETProject::reportKeySourceChanged).
+	A project chaining by the label of its reports, or not at all, is
+	left as it was.
 */
 void Conductor::setPropertyToPotential(const ConductorProperties &property,
 					   bool only_text)
 {
+	QETProject *project = diagram() ? diagram()->project() : nullptr;
+	const bool renames = property.m_function != properties().m_function;
+	const bool stop_at_report_links = renames && project
+			&& project->chainsByWireFunction();
+	if (stop_at_report_links) {
+		project->dissolveReportLinksOfPotential(this);
+	}
+	QSet <Conductor *> potential_list = relatedPotentialConductors(
+				true, nullptr, false, stop_at_report_links);
 	setProperties(property);
-	QSet <Conductor *> potential_list = relatedPotentialConductors();
 
-	foreach(Conductor *other_conductor, potential_list)
+	foreach (Conductor *other_conductor, potential_list)
 	{
+			//A core of a cable takes section, colour and type from its
+			//cable: no property of the potential is copied over it
+		if (!other_conductor->properties().m_cable_uuid.isNull()) {
+			continue;
+		}
 		if (only_text)
 		{
 			ConductorProperties other_properties = other_conductor->properties();
 			other_properties.m_formula = m_properties.m_formula;
 			other_properties.text = m_properties.text;
 			other_properties.m_function = m_properties.m_function;
+			other_properties.m_potential_type = m_properties.m_potential_type;
 			other_properties.m_tension_protocol = m_properties.m_tension_protocol;
 			other_properties.m_wire_color = m_properties.m_wire_color;
 			other_properties.m_wire_section = m_properties.m_wire_section;
@@ -1568,7 +2367,14 @@ void Conductor::setPropertyToPotential(const ConductorProperties &property,
 		}
 		else
 		{
-			other_conductor->setProperties(property);
+				//The block of a global overwrite is this wire's own:
+				//an edit reaching it from elsewhere gives it the
+				//values, never the mark of the wire it came from and
+				//never its own one away
+			ConductorProperties spread = property;
+			spread.m_block_global_overwrite =
+				other_conductor->properties().m_block_global_overwrite;
+			other_conductor->setProperties(spread);
 		}
 	}
 }
@@ -1582,14 +2388,18 @@ void Conductor::setProperties(const ConductorProperties &property)
 {
 	if (m_properties == property) return;
 
+		//The run this conductor was part of, which may part now
+	const QList<Conductor *> old_run = cornerChain();
 	QString formula = m_properties.m_formula;
+	const QString function = m_properties.m_function;
 	m_properties = property;
 
 	if (!m_properties.m_formula.isEmpty())
 	{
 		if (diagram())
 		{
-			QString text = autonum::AssignVariables::formulaToLabel(m_properties.m_formula, m_autoNum_seq, diagram(), nullptr, this);
+			autonum::sequentialNumbers numbers = m_autoNum_seq;
+			QString text = autonum::AssignVariables::formulaToLabel(m_properties.m_formula, numbers, diagram(), nullptr, this);
 			m_properties.text = text;
 		}
 		else if (m_properties.text.isEmpty())
@@ -1606,14 +2416,24 @@ void Conductor::setProperties(const ConductorProperties &property)
 	m_text_item->setFont(font);
 	m_text_item->setColor(m_properties.text_color);
 
-	if (m_properties.type != ConductorProperties::Multi)
-		m_text_item->setVisible(false);
-	else
-		m_text_item->setVisible(m_properties.m_show_text);
-
+	updateTextVisibility();
 	calculateTextItemPosition();
+	for (Conductor *c : old_run)
+		if (c != this)
+			c->updateDefinitionMark();
 	update();
+		//What a strip above this wire draws of it changed with the
+		//three fields
+	if (diagram()) diagram()->refreshTerminalStrips();
+	if (Terminal::takesConductorColor()) {
+		if (terminal1) terminal1->update();
+		if (terminal2) terminal2->update();
+	}
 
+	storeProperties();
+	if (m_properties.m_function != function) {
+		emit functionChanged(this);
+	}
 	emit propertiesChange();
 }
 
@@ -1623,7 +2443,173 @@ void Conductor::setProperties(const ConductorProperties &property)
 */
 ConductorProperties Conductor::properties() const
 {
+	if (projectDataBase *store = placedStore())
+		return store->conductorProperties(m_uuid);
 	return(m_properties);
+}
+
+/**
+	@brief Conductor::placedStore
+	@return the project database holding this wire's properties
+	or nullptr if it is not placed in a
+	project, or shares its uuid with another wire for the moment a copy
+	takes to get its own
+*/
+projectDataBase *Conductor::placedStore() const
+{
+	Diagram *d = diagram();
+	QETProject *project = d ? d->project() : nullptr;
+	projectDataBase *store = project ? project->dataBase() : nullptr;
+	return store && store->hasConductorProperties(m_uuid)
+			&& store->placedConductorCount(m_uuid) == 1 ? store : nullptr;
+}
+
+/**
+	@brief Conductor::storeProperties
+	Write this wire's properties to its project's store, once it is placed:
+	every change of a placed wire's properties comes through here.
+*/
+void Conductor::storeProperties()
+{
+	Diagram *d = diagram();
+	QETProject *project = d ? d->project() : nullptr;
+	if (project && project->dataBase() && project->dataBase()->hasConductorProperties(m_uuid))
+		project->dataBase()->conductorPropertiesStored(this, m_properties);
+}
+
+/**
+	@brief Conductor::ownLayout
+	@return where this wire sits and how its text was placed, as toXml()
+	writes them
+*/
+ConductorLayout Conductor::ownLayout() const
+{
+	ConductorLayout layout;
+	layout.x = pos().x();
+	layout.y = pos().y();
+	layout.freeze_label = m_freeze_label;
+	if (m_text_item) {
+		if (m_text_item->wasMovedByUser())
+			layout.text_pos = m_text_item->pos();
+		if (m_text_item->wasRotatedByUser())
+			layout.text_rotation = m_text_item->rotation();
+	}
+	return layout;
+}
+
+/**
+	@brief Conductor::storeLayout
+	Write this wire's layout to its project's store, once it is placed.
+*/
+void Conductor::storeLayout()
+{
+	Diagram *d = diagram();
+	QETProject *project = d ? d->project() : nullptr;
+	projectDataBase *store = project ? project->dataBase() : nullptr;
+	if (store && store->hasConductorProperties(m_uuid) && store->placedConductorCount(m_uuid) == 1)
+		store->storeConductorLayout(m_uuid, ownLayout());
+}
+
+/**
+	@brief Conductor::ownPath
+	@return the segments toXml() writes for this wire, with the lengths as
+	written there (six significant digits); none if the user did not reshape it
+*/
+ConductorPath Conductor::ownPath() const
+{
+	ConductorPath path;
+	if (!modified_path) return path;
+	for (const ConductorSegment *segment = segments ; segment ; segment = segment -> hasNextSegment() ? segment -> nextSegment() : nullptr)
+		path.append({segment -> isHorizontal(), savedSegmentLength(segment -> length())});
+	return path;
+}
+
+/**
+	@brief Conductor::storePath
+	Write this wire's segments to its project's store, once it is placed.
+	Called wherever the segments are rebuilt (segmentsToPath()) and wherever
+	the wire stops being a reshaped one without that.
+*/
+void Conductor::storePath()
+{
+	Diagram *d = diagram();
+	QETProject *project = d ? d->project() : nullptr;
+	projectDataBase *store = project ? project->dataBase() : nullptr;
+	if (store && store->hasConductorProperties(m_uuid) && store->placedConductorCount(m_uuid) == 1)
+		store->storeConductorPath(m_uuid, ownPath());
+}
+
+/**
+	@brief Conductor::newUuid
+	Make a new uuid for this conductor; its stored properties and its row
+	follow it.
+*/
+void Conductor::newUuid()
+{
+	setUuid(QUuid::createUuid());
+}
+
+/**
+	@brief Conductor::setUuid
+	@param uuid : the uuid of this conductor, saved from now on
+*/
+void Conductor::setUuid(const QUuid &uuid)
+{
+	const QUuid old_uuid = m_uuid;
+	m_uuid = uuid;
+	m_persist_uuid = true;
+	uuidChanged(old_uuid);
+}
+
+/**
+	@brief Conductor::uuidChanged
+	Tell the project's store this placed wire's uuid changed from
+	@p old_uuid (a paste renews it, a file gives it).
+*/
+void Conductor::uuidChanged(const QUuid &old_uuid)
+{
+	Diagram *d = diagram();
+	QETProject *project = d ? d->project() : nullptr;
+	if (project && project->dataBase())
+		project->dataBase()->conductorUuidChanged(this, old_uuid);
+}
+
+/**
+	@brief Conductor::setCableReference
+	Record the cable core this conductor shows, together with the label
+	that assignment generates. Called only by CableManager, which works
+	the values out from the cable itself: the user never types them.
+	@param label the generated cable field, e.g. "15W1:br", empty to
+	detach the conductor from its cable
+	@param cable_uuid the cable this conductor is a core of
+	@param slot which core of that cable it shows, -1 when none
+*/
+void Conductor::setCableReference(const QString &label,
+								  const QUuid &cable_uuid,
+								  int slot)
+{
+	if (m_properties.m_cable == label
+		&& m_properties.m_cable_uuid == cable_uuid
+		&& m_properties.m_cable_slot == slot) {
+		return;
+	}
+
+	m_properties.m_cable = label;
+	m_properties.m_cable_uuid = cable_uuid;
+	m_properties.m_cable_slot = slot;
+		//Becoming a core: what the three fields showed until now was
+		//the wire's own value -- the cable says what its cores are from
+		//now on, so the fields show nothing rather than a wrong value
+	if (!cable_uuid.isNull()) {
+		m_properties.m_wire_color.clear();
+		m_properties.m_wire_section.clear();
+		m_properties.m_conductor_type.clear();
+	}
+	storeProperties();
+		//Becoming a core of a cable, or ceasing to be one, changes what
+		//the terminal strip above this wire draws of it
+	if (diagram()) diagram()->refreshTerminalStrips();
+	emit propertiesChange();
 }
 
 /**
@@ -1657,21 +2643,37 @@ void Conductor::displayedTextChanged()
 	new_value.setValue(new_properties);
 
 
-	QUndoCommand *undo = new QUndoCommand(tr("Modifier les propriétés d'un conducteur", "undo caption"));
+	QUndoCommand *undo = new QUndoCommand(tr("Edit conductor properties", "undo caption"));
 	new QPropertyUndoCommand(this, "properties", old_value, new_value, undo);
 
 	if (!relatedPotentialConductors().isEmpty())
 	{
-		undo->setText(tr("Modifier les propriétés de plusieurs conducteurs", "undo caption"));
-
+		int reached = 0;
 		foreach (Conductor *potential_conductor, relatedPotentialConductors())
 		{
+				//A core of a cable keeps what its cable says: the text
+				//entered on one side of a terminal does not run over it
+				//and write the cable's own field away
+			if (!potential_conductor->properties().m_cable_uuid.isNull()) {
+				continue;
+			}
+				//A conductor blocking a global overwrite keeps the label
+				//it holds, the way it keeps every other value typed on
+				//another wire of the potential
+				//@see ConductorPropertiesDialog
+			if (potential_conductor->properties().m_block_global_overwrite) {
+				continue;
+			}
 			old_value.setValue(potential_conductor->properties());
 			ConductorProperties new_properties = potential_conductor->properties();
 			new_properties.m_formula = m_text_item->toPlainText();
 			new_properties.text = m_text_item->toPlainText();
 			new_value.setValue(new_properties);
 			new QPropertyUndoCommand (potential_conductor, "properties", old_value, new_value, undo);
+			++reached;
+		}
+		if (reached) {
+			undo->setText(tr("Edit the properties of several conductors", "undo caption"));
 		}
 	}
 
@@ -1686,9 +2688,20 @@ void Conductor::displayedTextChanged()
 	@param all_diagram : if true search in all diagram of the project,
 	false search only in the parent diagram of this conductor
 	@param t_list : a list of terminal already found for this potential.
+	@param ignore_function_separation : if true, a terminal element whose
+	function separation is enabled does not stop the search, and the
+	conductors of both its sides are returned as one potential. Only
+	functionSeparatedConductors() passes true.
+	@param stop_at_report_links : if true, a folio report does not join
+	its two wires: a name written over the potential stays on the folio
+	it was written on (QETProject::chainsByWireFunction)
+	@sa functionSeparatedConductors
 	@return  a QSet of conductor at the same potential.
 */
-QSet<Conductor *> Conductor::relatedPotentialConductors(const bool all_diagram, QList <Terminal *> *t_list)
+QSet<Conductor *> Conductor::relatedPotentialConductors(const bool all_diagram,
+							QList <Terminal *> *t_list,
+							const bool ignore_function_separation,
+							const bool stop_at_report_links)
 {
 	bool declar_t_list = false;
 	if (t_list == nullptr)
@@ -1710,8 +2723,10 @@ QSet<Conductor *> Conductor::relatedPotentialConductors(const bool all_diagram, 
 			QList <Conductor *> other_conductors_list_t = terminal->conductors();
 
 				//Get the other terminals of the parent element of @terminal, who share the same potential
-				//This is use for element type "folio report" and "terminal element"
-			for (Terminal *t : relatedPotentialTerminal(terminal, all_diagram))
+				//This is use for element type "folio report", "terminal element" and "junction"
+			for (Terminal *t : relatedPotentialTerminal(terminal, all_diagram,
+								ignore_function_separation,
+								stop_at_report_links))
 			{
 				if (!t_list->contains(t))
 				{
@@ -1723,7 +2738,9 @@ QSet<Conductor *> Conductor::relatedPotentialConductors(const bool all_diagram, 
 			other_conductors_list_t.removeAll(this);
 				//Get the conductors at the same potential for each conductors of other_conductors_list_t
 			for (Conductor *c : other_conductors_list_t) {
-				other_conductors += c->relatedPotentialConductors(all_diagram, t_list);
+				other_conductors += c->relatedPotentialConductors(all_diagram, t_list,
+								  ignore_function_separation,
+								  stop_at_report_links);
 			}
 
 			other_conductors += QSet<Conductor*>(other_conductors_list_t.begin(),other_conductors_list_t.end());
@@ -1734,6 +2751,94 @@ QSet<Conductor *> Conductor::relatedPotentialConductors(const bool all_diagram, 
 
 	if (declar_t_list) delete t_list;
 	return(other_conductors);
+}
+
+/**
+	@brief Conductor::functionSeparatedConductors
+	Return the conductors that belong to this conductor's potential only
+	by crossing a function separated terminal element -- a terminal
+	element whose function separation checkbox (element information
+	potential_isolating) is enabled, the checkbox the user ticks to stop
+	sharing a terminal's properties with the other side of the terminal.
+
+	Those conductors are deliberately not part of
+	relatedPotentialConductors(): no property may be copied over them
+	by default. Only what the node itself describes crosses that
+	separation: the voltage / protocol and the drawing of the wire --
+	colour, line style and width (@see
+	ConductorProperties::applyNodePropertiesChange). Callers that push
+	those fields over the whole potential use this method to reach the
+	other side.
+
+	It is simply the potential computed with the separations ignored,
+	minus the potential that respects them.
+	@param all_diagram : if true search in all diagram of the project,
+	false search only in the parent diagram of this conductor
+	@return a QSet of conductor, this conductor excluded
+*/
+QSet<Conductor *> Conductor::functionSeparatedConductors(const bool all_diagram)
+{
+	QSet<Conductor *> separated = relatedPotentialConductors(all_diagram, nullptr, true);
+	separated.subtract(relatedPotentialConductors(all_diagram));
+	separated.remove(this);
+
+	return separated;
+}
+
+/**
+	@brief Conductor::applySeparatedNodeProperties
+	Copy into @p properties the fields a function separated terminal
+	element lets through, taken from the conductors the other side of
+	the separation holds (@see functionSeparatedConductors): the voltage
+	/ protocol and the drawing of the wire, as if the terminal had no
+	function separation. A field those conductors do not agree on is
+	left as it is in @p properties.
+
+	A new conductor applies this when its own side of the separation
+	holds no wire to take anything from: what its own side says wins
+	over the other side, however far that side reaches, and only the
+	fields this side leaves empty come from across the separation.
+	@sa ConductorProperties::applyAgreedNodeProperties
+*/
+void Conductor::applySeparatedNodeProperties(ConductorProperties &properties)
+{
+	QList<ConductorProperties> separated;
+	for (Conductor *c : functionSeparatedConductors()) {
+		separated << c->properties();
+	}
+	properties.applyAgreedNodeProperties(separated);
+}
+
+/**
+	@brief Conductor::applySeparatedNodePropertiesIfEmpty
+	The rule for a wire being created, in one call: what a function
+	separated terminal element lets through is taken from the other side
+	of the separation (@see applySeparatedNodeProperties), but only when
+	this wire's own side holds no wire to take anything from: what its
+	own side says wins over the other side, however far that side
+	reaches.
+
+	Only wires being created are meant: a pasted wire keeping the
+	properties it was copied with, or a wire being renumbered or split,
+	has something of its own and is left alone. That is why this is not
+	part of ConductorAutoNumerotation::numerate(), which runs on such
+	wires too.
+
+	A caller creating several wires in one gesture that join one
+	potential (ConductorCreator) calls applySeparatedNodeProperties()
+	with its own idea of "nothing of its own" instead: the wires of the
+	gesture would see each other here.
+*/
+void Conductor::applySeparatedNodePropertiesIfEmpty()
+{
+	if (!relatedPotentialConductors().isEmpty()) {
+		return;
+	}
+	ConductorProperties properties = this->properties();
+	applySeparatedNodeProperties(properties);
+	if (properties != this->properties()) {
+		setProperties(properties);
+	}
 }
 
 /**
@@ -1762,8 +2867,28 @@ void Conductor::editProperty()
 
 void Conductor::setSequenceNum(const autonum::sequentialNumbers& sn)
 {
-	m_autoNum_seq = sn;
+	replaceSequenceNum(sn);
 	refreshText();
+}
+
+void Conductor::replaceSequenceNum(const autonum::sequentialNumbers& sn)
+{
+	m_autoNum_seq = sn;
+	storeSequence();
+}
+
+/**
+	@brief Conductor::storeSequence
+	Write this wire's sequential numbers to its project's store, once it
+	is placed.
+*/
+void Conductor::storeSequence()
+{
+	Diagram *d = diagram();
+	QETProject *project = d ? d->project() : nullptr;
+	projectDataBase *store = project ? project->dataBase() : nullptr;
+	if (store && store->hasConductorProperties(m_uuid) && store->placedConductorCount(m_uuid) == 1)
+		store->storeSequence(m_uuid, m_autoNum_seq);
 }
 
 /**
@@ -1814,16 +2939,189 @@ bool isContained(const QPointF &a, const QPointF &b, const QPointF &c) {
 }
 
 /**
-	@return la liste des positions des jonctions avec d'autres conducteurs
+	@brief Conductor::drawnColor
+	@return the colour the conductor is drawn in: its potential type's when
+	the project draws from them, its core's when it is a core of a cable
+	drawn in its core colour (drawsCoreColors()), else its own
+*/
+QColor Conductor::drawnColor() const
+{
+	PotentialType type;
+	if (potentialTypeFormat(&type)) return type.color;
+	if (const auto *core = drawnCoreColor(m_properties)) return core->color;
+	return m_properties.color;
+}
+
+/**
+	@brief Conductor::drawnWidth
+	@return the width in px the conductor is drawn at (without the extra
+	width of a hover): its potential type's when the project draws from
+	them and the conductor has one (potentialTypeFormat()), else its own
+	cond_size. paint() takes the same.
+*/
+qreal Conductor::drawnWidth() const
+{
+	PotentialType type;
+	return potentialTypeFormat(&type) ? type.width : m_properties.cond_size;
+}
+
+/**
+	@brief Conductor::potentialTypeFormat
+	The format the project gives the potential of this conductor.
+	@param type : receives the type when there is one
+	@return true when the project draws its conductors from potential
+	types, and this conductor's type is one of them: its own, or, in the
+	mode that takes types from where the potential starts and when it has
+	none of its own, the one its potential takes from a source terminal.
+	False leaves the conductor drawn from its own stored style.
+*/
+bool Conductor::potentialTypeFormat(PotentialType *type) const
+{
+	const Diagram *parent_diagram = diagram();
+	QETProject *project = parent_diagram ? parent_diagram->project() : nullptr;
+	if (!project || !project->potentialTypes().isEnabled())
+		return false;
+	if (!m_properties.m_potential_type.isEmpty())
+		return project->potentialTypes().find(m_properties.m_potential_type, type);
+	if (project->potentialTypes().mode() != PotentialTypes::Mode::AtSource)
+		return false;
+	return project->potentialTypes().find(project->derivedPotentialType(uuid()), type);
+}
+
+/**
+	@brief Conductor::paintedPath
+	@return the path drawn for this conductor: path(), with a hop at each
+	place it crosses another conductor when the project draws hops
+	(issue #436, QETProject::wireHops()). Cached until a conductor changes
+	shape, moves, or enters or leaves a folio, so a repaint costs nothing.
+	A moved conductor still repaints the hops of the others: a crossing
+	lies inside the bounding rect of both conductors, which Qt repaints
+	when either moves.
+*/
+QPainterPath Conductor::paintedPath() const
+{
+	const Diagram *parent_diagram = diagram();
+	if (!parent_diagram || !parent_diagram->project()) {
+		return path();
+	}
+	const WireHops::Mode mode = parent_diagram->project()->wireHops();
+	if (mode == WireHops::Mode::None) {
+		return path();
+	}
+	if (m_hops_generation == s_conductor_geometry_generation
+		&& m_hops_mode == int(mode)) {
+		return m_hops_path;
+	}
+
+	if (s_hop_candidates_diagram != parent_diagram
+		|| s_hop_candidates_generation != s_conductor_geometry_generation)
+	{
+		s_hop_candidates.clear();
+		const QList<Conductor *> conductors = parent_diagram->conductors();
+		for (const Conductor *conductor : conductors)
+		{
+			HopCandidate candidate;
+			candidate.conductor = conductor;
+			candidate.rect = conductor->mapRectToScene(conductor->path().boundingRect());
+			for (const QPointF &point : conductor->segmentsToPoints()) {
+				candidate.points.append(conductor->mapToScene(point));
+			}
+			s_hop_candidates.append(candidate);
+		}
+		s_hop_candidates_diagram = parent_diagram;
+		s_hop_candidates_generation = s_conductor_geometry_generation;
+	}
+
+	m_hops_path = path();
+	m_hops_generation = s_conductor_geometry_generation;
+	m_hops_mode = int(mode);
+
+	const QList<QPointF> points = segmentsToPoints();
+	if (points.size() < 2) {
+		return m_hops_path;
+	}
+	QVector<QPointF> wire;
+	for (const QPointF &point : points) {
+		wire.append(mapToScene(point));
+	}
+
+		//A conductor crossing this one has path bounds overlapping its own;
+		//adjusted by 1 because a straight conductor's bounds have no width
+	const QRectF rect = mapRectToScene(path().boundingRect()).adjusted(-1, -1, 1, 1);
+	QList<QVector<QPointF>> others;
+	for (const HopCandidate &candidate : std::as_const(s_hop_candidates))
+	{
+		if (candidate.conductor != this
+			&& rect.intersects(candidate.rect.adjusted(-1, -1, 1, 1))) {
+			others.append(candidate.points);
+		}
+	}
+
+	const QList<QPointF> scene_hops = WireHops::crossings(wire, others, mode);
+	if (!scene_hops.isEmpty())
+	{
+		QList<QPointF> hops;
+		for (const QPointF &hop : scene_hops) {
+			hops.append(mapFromScene(hop));
+		}
+		m_hops_path = WireHops::path(QVector<QPointF>(points.begin(), points.end()), hops, mode);
+	}
+	return m_hops_path;
+}
+
+/**
+	@return true if \a scene_point, where this conductor bends with
+	\a bend_type, lies on one of the segments of \a c and \a c does not
+	bend the same way at the same point.
+*/
+bool Conductor::bendMakesJunction(const Conductor *c, const QPointF &scene_point,
+								  Qt::Corner bend_type) const
+{
+		// exprime le point dans les coordonnees de l'autre conducteur
+	const QPointF conductor_point = c -> mapFromScene(scene_point);
+	bool on_conductor = false;
+	for (ConductorSegment *segment : c -> segmentsList())
+	{
+		if (isContained(conductor_point, segment -> firstPoint(), segment -> secondPoint()))
+		{
+			on_conductor = true;
+			break;
+		}
+	}
+	if (!on_conductor)
+		return false;
+
+		// ce point commun ne doit pas etre une bifurcation identique a celle-ci
+	for (const ConductorBend &cb : c -> bends())
+	{
+		if (cb.first == conductor_point && cb.second == bend_type)
+			return false;
+	}
+	return true;
+}
+
+/**
+	@return the positions, in this conductor's coordinates, of the junction
+	dots this conductor draws: each of its bends that lies on another
+	conductor of the same potential, unless that conductor bends the same
+	way at the same point.
 */
 QList<QPointF> Conductor::junctions() const
 {
 	QList<QPointF> junctions_list;
 
-	// pour qu'il y ait des jonctions, il doit y avoir d'autres conducteurs et des bifurcations
-	QList<Conductor *> other_conductors = relatedConductors(this);
 	QList<ConductorBend> bends_list = bends();
-	if (other_conductors.isEmpty() || bends_list.isEmpty()) {
+	if (bends_list.isEmpty()) {
+		return(junctions_list);
+	}
+
+		// Every conductor of the potential on this folio, not only those on
+		// this conductor's own terminals: a bend can lie on a conductor it
+		// shares no terminal with, e.g. when the horizontal parts of a chain
+		// of conductors are dragged over each other (issue #1280).
+	const QList<Conductor *> other_conductors =
+			const_cast<Conductor *>(this)->relatedPotentialConductors(false).values();
+	if (other_conductors.isEmpty()) {
 		return(junctions_list);
 	}
 
@@ -1846,37 +3144,18 @@ QList<QPointF> Conductor::junctions() const
 		// si le point n'est pas une bifurcation, il ne peut etre une jonction (enfin pas au niveau de ce conducteur)
 		if (!is_bend) continue;
 
-		bool is_junction = false;
 		QPointF scene_point = mapToScene(point);
-		foreach(Conductor *c, other_conductors)
+
+		bool is_junction = false;
+		for (Conductor *c : other_conductors)
 		{
-				// exprime le point dans les coordonnees de l'autre conducteur
-			QPointF conductor_point = c -> mapFromScene(scene_point);
-				// recupere les segments de l'autre conducteur
-			QList<ConductorSegment *> c_segments = c -> segmentsList();
-			if (c_segments.isEmpty())
-				continue;
-				// parcoure les segments a la recherche d'un point commun
-			for (int j = 0 ; j < c_segments.count() ; ++ j)
+			if (bendMakesJunction(c, scene_point, current_bend_type))
 			{
-				ConductorSegment *segment = c_segments[j];
-					// un point commun a ete trouve sur ce segment
-				if (isContained(conductor_point, segment -> firstPoint(), segment -> secondPoint()))
-				{
-					is_junction = true;
-					// ce point commun ne doit pas etre une bifurcation identique a celle-ci
-					QList<ConductorBend> other_conductor_bends = c -> bends();
-					foreach(ConductorBend cb, other_conductor_bends)
-					{
-						if (cb.first == conductor_point && cb.second == current_bend_type)
-						{
-							is_junction = false;
-						}
-					}
-				}
-				if (is_junction) junctions_list << point;
+				is_junction = true;
+				break;
 			}
 		}
+		if (is_junction) junctions_list << point;
 	}
 	return(junctions_list);
 }
@@ -1976,9 +3255,11 @@ void Conductor::setProfiles(const ConductorProfilesGroup &cpg) {
 	if (conductor_profiles[currentPathType()].isNull()) {
 		generateConductorPath(terminal1 -> dockConductor(), terminal1 -> orientation(), terminal2 -> dockConductor(), terminal2 -> orientation());
 		modified_path = false;
+		storePath();
 	} else {
 		updateConductorPath(terminal1 -> dockConductor(), terminal1 -> orientation(), terminal2 -> dockConductor(), terminal2 -> orientation());
 		modified_path = true;
+		storePath();
 	}
 	if (properties().type == ConductorProperties::Multi) {
 		calculateTextItemPosition();
@@ -2064,6 +3345,38 @@ QPointF Conductor::movePointIntoPolygon(const QPointF &point, const QPainterPath
 	}
 }
 
+namespace {
+	/// The two ends of @p conductor on the folio, smaller first, compared
+	/// by x then y.
+	QPair<QPointF, QPointF> conductorEnds(const Conductor *conductor)
+	{
+		auto less = [](const QPointF &a, const QPointF &b) {
+			return a.x() < b.x() || (a.x() == b.x() && a.y() < b.y());
+		};
+		QPointF a = conductor->terminal1 ? conductor->terminal1->dockConductor() : QPointF();
+		QPointF b = conductor->terminal2 ? conductor->terminal2->dockConductor() : QPointF();
+		if (less(b, a))
+			std::swap(a, b);
+		return qMakePair(a, b);
+	}
+
+	/// True if @p a comes before @p b in an order that is the same in every
+	/// run: by where the conductor's ends are on the folio, then by uuid.
+	/// Not by uuid first: a project generated again by a script gets new
+	/// uuids each time, and a file with no conductor uuids gets new ones on
+	/// every load, while the drawing is the same.
+	bool stableConductorLess(const Conductor *a, const Conductor *b)
+	{
+		const auto ea = conductorEnds(a), eb = conductorEnds(b);
+		const qreal ka[4] = {ea.first.x(), ea.first.y(), ea.second.x(), ea.second.y()};
+		const qreal kb[4] = {eb.first.x(), eb.first.y(), eb.second.x(), eb.second.y()};
+		for (int i = 0; i < 4; ++i)
+			if (ka[i] != kb[i])
+				return ka[i] < kb[i];
+		return a->uuid() < b->uuid();
+	}
+}
+
 /**
 	@brief longestConductorInPotential
 	@param conductor : a conductor in the potential to search
@@ -2072,10 +3385,24 @@ QPointF Conductor::movePointIntoPolygon(const QPointF &point, const QPainterPath
 */
 Conductor * longestConductorInPotential(Conductor *conductor, bool all_diagram) {
 	Conductor *longest_conductor = conductor;
-	//Search the longest conductor
+	qreal longest_length = conductor->length();
+	//Search the longest conductor.
+	//Conductors of equal length are common (a symmetrical layout), and the
+	//set is iterated in pointer order, which changes from run to run: so a
+	//tie is broken by an order that does not, or the potential's text lands
+	//on a different conductor each time the same file is opened or exported.
 	foreach (Conductor *c, conductor -> relatedPotentialConductors(all_diagram))
-		if (c -> length() > longest_conductor -> length())
+	{
+		const qreal length = c->length();
+		if (qAbs(length - longest_length) < 1e-6) {
+			if (stableConductorLess(c, longest_conductor))
+				longest_conductor = c;
+		}
+		else if (length > longest_length) {
 			longest_conductor = c;
+			longest_length = length;
+		}
+	}
 
 	return longest_conductor;
 }
@@ -2103,6 +3430,7 @@ QList <Conductor *> relatedConductors(const Conductor *conductor) {
 void Conductor::setFreezeLabel(bool freeze)
 {
 	m_freeze_label = freeze;
+	storeLayout();
 
 	if (m_freeze_label != freeze)
 	{
@@ -2110,4 +3438,21 @@ void Conductor::setFreezeLabel(bool freeze)
 		QString f = m_properties.m_formula;
 		setUpConnectionForFormula(f,f);
 	}
+}
+
+/**
+	@brief Conductor::setAutomatic
+	An automatic wire is laid by AutoConnect, not placed: it cannot be
+	selected, so a click or a selection rectangle catches only what the
+	user placed.
+	@param automatic
+*/
+void Conductor::setAutomatic(bool automatic)
+{
+	m_automatic = automatic;
+	setFlag(QGraphicsItem::ItemIsSelectable, !automatic);
+	if (automatic) {
+		setSelected(false);
+	}
+	updateTextVisibility();
 }

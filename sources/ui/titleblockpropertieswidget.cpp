@@ -16,11 +16,12 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "titleblockpropertieswidget.h"
+#include "placesuggestions.h"
 
-#include "../qetapp.h"
-#include "../qeticons.h"
-#include "../titleblock/templatescollection.h"
-#include "../titleblocktemplate.h"
+#include <qetapp.h>
+#include <qeticons.h>
+#include <titleblock/templatescollection.h>
+#include <titleblocktemplate.h>
 #include "ui_titleblockpropertieswidget.h"
 
 #include <QMenu>
@@ -119,10 +120,17 @@ void TitleBlockPropertiesWidget::setProperties(
 	ui -> m_file_le       -> setText (properties.filename);
 	ui -> m_plant         -> setText (properties.plant);
 	ui -> m_loc           -> setText (properties.locmach);
+	ui -> m_folio_group_le    -> setText (properties.folio_group);
+	ui -> m_folio_subgroup_le -> setText (properties.folio_subgroup);
+	ui -> m_higher_plant_le    -> setText (properties.higher_plant);
+	ui -> m_higher_location_le -> setText (properties.higher_location);
+	ui -> m_document_kind_le  -> setText (properties.document_kind);
 	ui -> m_indice        -> setText (properties.indexrev);
 	ui -> m_folio_le      -> setText (properties.folio);
 	ui -> m_display_at_cb -> setCurrentIndex(properties.display_at == Qt::BottomEdge ? 0 : 1);
 	ui->auto_page_cb->setCurrentText(properties.auto_page_num);
+	m_auto_page_num = properties.auto_page_num;
+	m_auto_page_num_picked = false;
 
 	//About date
 	ui -> m_date_now_pb -> setDisabled(true);
@@ -166,6 +174,7 @@ void TitleBlockPropertiesWidget::setProperties(
 	// Show the saved custom values, plus any of the template's custom variables
 	// that aren't defined yet, so the user only fills in the missing ones (#271).
 	DiagramContext context = properties.context;
+	m_context_keys = context.keys();
 	addTemplateVariables(context, index);
 	m_dcw -> setContext(context);
 }
@@ -182,6 +191,11 @@ TitleBlockProperties TitleBlockPropertiesWidget::properties() const
 	prop.filename   = ui -> m_file_le       -> text();
 	prop.plant      = ui -> m_plant         -> text();
 	prop.locmach    = ui -> m_loc           -> text();
+	prop.folio_group    = ui -> m_folio_group_le    -> text();
+	prop.folio_subgroup = ui -> m_folio_subgroup_le -> text();
+	prop.higher_plant    = ui -> m_higher_plant_le    -> text();
+	prop.higher_location = ui -> m_higher_location_le -> text();
+	prop.document_kind  = ui -> m_document_kind_le  -> text();
 	prop.indexrev   = ui -> m_indice        -> text();
 	prop.folio      = ui -> m_folio_le      -> text();
 	prop.display_at = ui -> m_display_at_cb -> currentIndex() == 0 ? Qt::BottomEdge : Qt::RightEdge;
@@ -215,8 +229,22 @@ TitleBlockProperties TitleBlockPropertiesWidget::properties() const
 	}
 
 	prop.context = m_dcw -> context();
+		//The template's custom variables are only offered for filling in
+		//(#271): one left empty is not part of the properties.
+	const QList<QString> keys = prop.context.keys();
+	for (const QString &key : keys) {
+		if (!m_context_keys.contains(key)
+				&& prop.context.value(key).toString().isEmpty())
+			prop.context.remove(key);
+	}
 
-	prop.auto_page_num = ui->auto_page_cb->currentText();
+		//The combo box cannot show "no folio numbering": it shows its
+		//placeholder entry, or the project's first numbering. Return what
+		//was set unless the user picked something else.
+	if (!m_auto_page_num_picked)
+		prop.auto_page_num = m_auto_page_num;
+	else if (ui->auto_page_cb->currentText() != tr("Create an auto sheet numbering"))
+		prop.auto_page_num = ui->auto_page_cb->currentText();
 
 	return prop;
 }
@@ -234,6 +262,11 @@ TitleBlockProperties TitleBlockPropertiesWidget::propertiesAutoNum(
 	prop.filename = ui -> m_file_le   -> text();
 	prop.plant    = ui -> m_plant     -> text();
 	prop.locmach  = ui -> m_loc       -> text();
+	prop.folio_group    = ui -> m_folio_group_le    -> text();
+	prop.folio_subgroup = ui -> m_folio_subgroup_le -> text();
+	prop.higher_plant    = ui -> m_higher_plant_le    -> text();
+	prop.higher_location = ui -> m_higher_location_le -> text();
+	prop.document_kind  = ui -> m_document_kind_le  -> text();
 	prop.indexrev = ui -> m_indice    -> text();
 	prop.folio    = "%autonum";
 	prop.display_at = ui -> m_display_at_cb -> currentIndex() == 0 ? Qt::BottomEdge : Qt::RightEdge;
@@ -320,6 +353,44 @@ QString TitleBlockPropertiesWidget::currentTitleBlockTemplateName() const
 }
 
 /**
+	@brief TitleBlockPropertiesWidget::currentTitleBlockHeight
+	@return the height of the current title block template
+*/
+int TitleBlockPropertiesWidget::currentTitleBlockHeight() const
+{
+	const TitleBlockTemplate *tbt = nullptr;
+	if (!currentTitleBlockTemplateName().isEmpty())
+		tbt = templateForIndex(ui -> m_tbt_cb -> currentIndex());
+	if (!tbt)
+		tbt = QETApp::defaultTitleBlockTemplate();
+	return tbt ? tbt -> height() : 0;
+}
+
+/**
+	@brief TitleBlockPropertiesWidget::currentTitleBlockEdge
+	@return the edge of the folio the title block is displayed at
+*/
+Qt::Edge TitleBlockPropertiesWidget::currentTitleBlockEdge() const
+{
+	return ui -> m_display_at_cb -> currentIndex() == 0 ? Qt::BottomEdge
+														: Qt::RightEdge;
+}
+
+/**
+	@brief TitleBlockPropertiesWidget::currentTitleBlockAlign
+	@return alignment of the current title block template
+*/
+Qt::Alignment TitleBlockPropertiesWidget::currentTitleBlockAlign() const
+{
+	const TitleBlockTemplate *tbt = nullptr;
+	if (!currentTitleBlockTemplateName().isEmpty())
+		tbt = templateForIndex(ui -> m_tbt_cb -> currentIndex());
+	if (!tbt)
+		tbt = QETApp::defaultTitleBlockTemplate();
+	return tbt ? tbt -> align() : Qt::AlignTop;
+}
+
+/**
 	@brief TitleBlockPropertiesWidget::addCollection
 	add a collection of title block available in the combo box
 	@param tbt_collection
@@ -347,8 +418,8 @@ void TitleBlockPropertiesWidget::initDialog(
 	setTitleBlockTemplatesVisible(false);
 	ui -> m_current_date_rb -> setVisible(current_date);
 
-	m_tbt_edit = new QAction(tr("Éditer ce modèle", "menu entry"), this);
-	m_tbt_duplicate = new QAction(tr("Dupliquer et éditer ce modèle",
+	m_tbt_edit = new QAction(tr("Edit this template", "menu entry"), this);
+	m_tbt_duplicate = new QAction(tr("Duplicate and edit this template",
 					 "menu entry"),
 				      this);
 
@@ -371,11 +442,32 @@ void TitleBlockPropertiesWidget::initDialog(
 		this, 
 		&TitleBlockPropertiesWidget::changeCurrentTitleBlockTemplate);
 
+	auto size_changed = [this]() {
+		emit titleBlockSizeChanged(currentTitleBlockHeight(),
+								   currentTitleBlockEdge(),
+								   currentTitleBlockAlign());
+	};
+	connect(ui->m_tbt_cb, qOverload<int>(&QComboBox::currentIndexChanged),
+			this, size_changed);
+	connect(ui->m_display_at_cb, qOverload<int>(&QComboBox::currentIndexChanged),
+			this, size_changed);
+
+		//An empty group is the plant, an empty sub-group the location: show
+		//which, greyed, while the field is empty
+	connect(ui->m_plant, &QLineEdit::textChanged,
+			ui->m_folio_group_le, &QLineEdit::setPlaceholderText);
+	connect(ui->m_loc, &QLineEdit::textChanged,
+			ui->m_folio_subgroup_le, &QLineEdit::setPlaceholderText);
+
 	if (project!= nullptr){
+		PlaceSuggestions::attach(ui->m_plant, ui->m_loc, project);
 		keys_2 = project -> folioAutoNum().keys();
 		foreach (QString str, keys_2) { ui -> auto_page_cb -> addItem(str); }
 		if (ui->auto_page_cb->currentText()==nullptr)
-			ui->auto_page_cb->addItem(tr("Créer un Folio Numérotation Auto"));
+			ui->auto_page_cb->addItem(tr("Create an auto sheet numbering"));
+			//activated() is only emitted for a choice the user makes
+		connect(ui->auto_page_cb, qOverload<int>(&QComboBox::activated),
+				this, [this]() { m_auto_page_num_picked = true; });
 	}
 	else{
 		ui->auto_page_cb->hide();
@@ -433,7 +525,7 @@ void TitleBlockPropertiesWidget::updateTemplateList()
 		//Add the default title block
 	m_map_index_to_collection_type.clear();
 	m_map_index_to_collection_type.append(QET::QetCollection::Common);
-	ui -> m_tbt_cb -> addItem(QET::Icons::QETLogo, tr("Modèle par défaut"));
+	ui -> m_tbt_cb -> addItem(QET::Icons::QETLogo, tr("Default template"));
 
 		//Add every title block stored in m_tbt_collection_list
 	foreach (TitleBlockTemplatesCollection *tbt_c, m_tbt_collection_list)
@@ -483,13 +575,23 @@ TitleBlockTemplate *TitleBlockPropertiesWidget::templateForIndex(int index) cons
 	Add to @p context every CUSTOM variable used by the currently selected
 	template that is not already present, with an empty value — so the user
 	only has to fill in the values instead of declaring the variables (#271).
-	The standard fields (title, author, date, …) are handled by their own
-	widgets and are skipped. Existing values in @p context are preserved.
 */
 void TitleBlockPropertiesWidget::addTemplateVariables(
 		DiagramContext &context, int index) const
 {
-	TitleBlockTemplate *tpl = templateForIndex(index);
+	addTemplateVariables(context, templateForIndex(index));
+}
+
+/**
+	@brief TitleBlockPropertiesWidget::addTemplateVariables
+	Add to @p context every CUSTOM variable used by @p tpl that is not already
+	present, with an empty value.
+	The standard fields (title, author, date, …) are handled by their own
+	widgets and are skipped. Existing values in @p context are preserved.
+*/
+void TitleBlockPropertiesWidget::addTemplateVariables(
+		DiagramContext &context, const TitleBlockTemplate *tpl)
+{
 	if (!tpl) return;
 
 	// Variables rendered from the dedicated standard-field widgets; they must
@@ -498,6 +600,9 @@ void TitleBlockPropertiesWidget::addTemplateVariables(
 		QStringLiteral("author"), QStringLiteral("date"),
 		QStringLiteral("title"), QStringLiteral("filename"),
 		QStringLiteral("plant"), QStringLiteral("locmach"),
+		QStringLiteral("folio_group"), QStringLiteral("folio_subgroup"),
+		QStringLiteral("higher_plant"), QStringLiteral("higher_location"),
+		QStringLiteral("document_kind"), QStringLiteral("folio_designation"),
 		QStringLiteral("indexrev"), QStringLiteral("version"),
 		QStringLiteral("folio"), QStringLiteral("folio-id"),
 		QStringLiteral("folio-total"), QStringLiteral("auto_page_num"),
@@ -539,7 +644,7 @@ void TitleBlockPropertiesWidget::on_m_date_now_pb_clicked()
 void TitleBlockPropertiesWidget::on_m_edit_autofolionum_pb_clicked()
 {
 	emit openAutoNumFolioEditor(ui->auto_page_cb->currentText());
-	if (ui->auto_page_cb->currentText()!=tr("Créer un Folio Numérotation Auto"))
+	if (ui->auto_page_cb->currentText()!=tr("Create an auto sheet numbering"))
 	{
 		//still to implement: load current auto folio num settings
 	}

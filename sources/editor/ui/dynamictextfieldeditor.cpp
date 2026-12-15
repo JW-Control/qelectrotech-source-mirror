@@ -17,15 +17,18 @@
 */
 #include "dynamictextfieldeditor.h"
 
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../../editor/graphicspart/customelementpart.h"
-#include "../../editor/graphicspart/partdynamictextfield.h"
-#include "../../qetapp.h"
-#include "../../qetinformation.h"
-#include "../../ui/alignmenttextdialog.h"
-#include "../../ui/compositetexteditdialog.h"
-#include "../ui/qetelementeditor.h"
-#include "../elementscene.h"
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <editor/graphicspart/customelementpart.h>
+#include <editor/graphicspart/partdynamictextfield.h>
+#include <editor/graphicspart/partterminal.h>
+#include <qetapp.h>
+#include <qetinformation.h>
+#include <ui/alignmenttextdialog.h>
+#include <ui/compositetexteditdialog.h>
+#include <utils/dialogplacement.h>
+#include "qetelementeditor.h"
+#include <editor/elementscene.h>
+#include <utils/qetutils.h>
 #include "ui_dynamictextfieldeditor.h"
 
 #include <QColorDialog>
@@ -42,6 +45,7 @@ DynamicTextFieldEditor::DynamicTextFieldEditor(QETElementEditor *editor,
 	ui -> setupUi(this);
 	ui -> m_composite_text_pb -> setDisabled(true);
 	ui -> m_elmt_info_cb -> setDisabled(true);
+	QETUtils::fitLongComboList(ui -> m_elmt_info_cb); //#2061
 	setupWidget();
 	if(text_field) {
 		setPart(text_field);
@@ -134,16 +138,14 @@ QList<CustomElementPart*> DynamicTextFieldEditor::currentParts() const
 void DynamicTextFieldEditor::updateForm()
 {
 	if(m_text_field) {
-		ui -> m_x_sb -> setValue(m_text_field.data() -> x());
-		ui -> m_y_sb -> setValue(m_text_field.data() ->y ());
+		ui -> m_x_sb -> setValue(m_text_field.data() -> anchorPos().x());
+		ui -> m_y_sb -> setValue(m_text_field.data() -> anchorPos().y());
 		ui -> m_rotation_sb -> setValue(QET::correctAngle(m_text_field.data() -> rotation()));
 		ui -> m_frame_cb -> setChecked(m_text_field.data() -> frame());
 		ui -> m_user_text_le -> setText(m_text_field.data() -> text());
 		ui -> m_size_sb -> setValue(m_text_field.data() -> font().pointSize());
 		ui->m_keep_visual_rotation_cb->setChecked(m_text_field.data()->keepVisualRotation());
 		ui->m_rotation_point_center_cb->setChecked(m_text_field.data()->rotationPointCenter());
-#ifdef BUILD_WITHOUT_KF
-#else
 			//Block signals while loading the colour into the button.
 			//KColorButton::changed fires on a programmatic setColor() as well
 			//as on user interaction, and m_color_kpb_changed() applies the new
@@ -156,8 +158,9 @@ void DynamicTextFieldEditor::updateForm()
 			const QSignalBlocker blocker(m_color_kpb);
 			m_color_kpb -> setColor(m_text_field.data() -> color());
 		}
-#endif
-		ui -> m_width_sb -> setValue(m_text_field.data() -> textWidth());
+			//Rounded as on_m_width_sb_editingFinished() compares it;
+			//setValue(int) would truncate 61.7 to 61
+		ui -> m_width_sb -> setValue(qRound(m_text_field.data() -> textWidth()));
 		ui -> m_font_pb -> setText(m_text_field -> font().family());
 
 		switch (m_text_field.data() -> textFrom()) {
@@ -182,8 +185,6 @@ void DynamicTextFieldEditor::updateForm()
 
 void DynamicTextFieldEditor::setupWidget()
 {
-#ifdef BUILD_WITHOUT_KF
-#else
 	m_color_kpb = new KColorButton(this);
 	m_color_kpb->setObjectName(QString::fromUtf8("m_color_kpb"));
 
@@ -191,7 +192,6 @@ void DynamicTextFieldEditor::setupWidget()
 			this, &DynamicTextFieldEditor::m_color_kpb_changed);
 
 	ui->m_main_grid_layout->addWidget(m_color_kpb, 6, 1, 1, 2);
-#endif
 }
 
 void DynamicTextFieldEditor::setUpConnections()
@@ -199,18 +199,21 @@ void DynamicTextFieldEditor::setUpConnections()
 	disconnectConnections();
 
 	//Setup the connection
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::colorChanged, this, [=](){this -> updateForm();});
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::fontChanged, this, [=](){this -> updateForm();});
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::taggChanged, this, [=](){this -> updateForm();});
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::textFromChanged, this, [=](){this -> updateForm();});
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::textChanged, this, [=](){this -> updateForm();});
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::infoNameChanged, this, [=](){this -> updateForm();});
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::rotationChanged, this, [=](){this -> updateForm();});
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::frameChanged, this, [=](){this -> updateForm();});
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::textWidthChanged, this, [=](){this -> updateForm();});
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::compositeTextChanged,this, [=](){this -> updateForm();});
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::keepVisualRotationChanged, this, [=](){this -> updateForm();});
-	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::rotationPointCenterChanged, this, [=](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::colorChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::fontChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::taggChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::textFromChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::textChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::infoNameChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::rotationChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::frameChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::textWidthChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::compositeTextChanged,this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::keepVisualRotationChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::rotationPointCenterChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::alignmentChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::xChanged, this, [this](){this -> updateForm();});
+	m_connection_list << connect(m_text_field.data(), &PartDynamicTextField::yChanged, this, [this](){this -> updateForm();});
 
 	// Refresh info combo when element data changes (e.g. type switched to PLC-Slave)
 	m_connection_list << connect(elementEditor()->elementScene(), &ElementScene::elementInfoChanged,
@@ -225,6 +228,21 @@ void DynamicTextFieldEditor::disconnectConnections()
 			disconnect(connection);
 		}
 	m_connection_list.clear();
+}
+
+/**
+	@brief DynamicTextFieldEditor::terminalCount
+	@return the number of connection points of the edited symbol
+*/
+int DynamicTextFieldEditor::terminalCount() const
+{
+	int count = 0;
+	for (QGraphicsItem *qgi : elementEditor()->elementScene()->items()) {
+		if (qgraphicsitem_cast<PartTerminal *>(qgi)) {
+			++count;
+		}
+	}
+	return count;
 }
 
 /**
@@ -245,7 +263,8 @@ void DynamicTextFieldEditor::fillInfoComboBox()
 	else {
 		strl = QETInformation::elementInfoKeys();
 
-		bool is_plc_slave = (type == ElementData::Slave
+		bool is_slave = (type == ElementData::Slave);
+		bool is_plc_slave = (is_slave
 							 && ed.m_slave_type == ElementData::PLCSlave);
 
 		if (is_plc_slave) {
@@ -274,10 +293,25 @@ void DynamicTextFieldEditor::fillInfoComboBox()
 			strl.removeAll(QETInformation::ELMT_PLC_T3);
 			strl.removeAll(QETInformation::ELMT_PLC_T4);
 		}
+
+		if (is_slave) {
+			strl.prepend(QETInformation::ELMT_XREF);
+		}
+
+			//Read from the wires, never stored (#1585)
+		if (type == ElementData::Terminal) {
+			strl << QETInformation::terminalConductorInfoKeys(terminalCount())
+				 << QETInformation::terminalStripInfoKeys(); //#2046
+		}
+
+			//The custom properties this symbol defines (discussion #561)
+		strl << ed.m_custom_info_keys;
+		strl.removeDuplicates();
 	}
 
 	for (int i=0; i<strl.size();++i) {
-		ui -> m_elmt_info_cb -> addItem(QETInformation::translatedInfoKey(strl[i]), strl[i]);
+		const QString name = QETInformation::translatedInfoKey(strl[i]);
+		ui -> m_elmt_info_cb -> addItem(name.isEmpty() ? strl[i] : name, strl[i]);
 	}
 }
 
@@ -285,8 +319,9 @@ void DynamicTextFieldEditor::on_m_x_sb_editingFinished()
 {
 	double value = ui -> m_x_sb -> value();
 	for (int i = 0; i < m_parts.length(); i++) {
-		QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "x", m_parts[i] -> x(), value);
-		undo -> setText(tr("Déplacer un champ texte"));
+		const QPointF anchor = m_parts[i] -> anchorPos();
+		QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "anchorPos", anchor, QPointF(value, anchor.y()));
+		undo -> setText(tr("Move a text field"));
 		undo -> enableAnimation(true);
 		undoStack().push(undo);
 	}
@@ -296,8 +331,9 @@ void DynamicTextFieldEditor::on_m_y_sb_editingFinished()
 {
 	double value = ui -> m_y_sb -> value();
 	for (int i = 0; i < m_parts.length(); i++) {
-		QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "y", m_parts[i] -> y(), value);
-		undo -> setText(tr("Déplacer un champ texte"));
+		const QPointF anchor = m_parts[i] -> anchorPos();
+		QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "anchorPos", anchor, QPointF(anchor.x(), value));
+		undo -> setText(tr("Move a text field"));
 		undo -> enableAnimation(true);
 		undoStack().push(undo);
 	}
@@ -308,7 +344,7 @@ void DynamicTextFieldEditor::on_m_rotation_sb_editingFinished()
 	int value = ui -> m_rotation_sb -> value();
 	for (int i = 0; i < m_parts.length(); i++) {
 		QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "rotation", m_parts[i] -> rotation(), value);
-		undo -> setText(tr("Pivoter un champ texte"));
+		undo -> setText(tr("Rotate a text field"));
 		undo -> enableAnimation(true);
 		undoStack().push(undo);
 	}
@@ -319,7 +355,7 @@ void DynamicTextFieldEditor::on_m_user_text_le_editingFinished()
 	QString text = ui -> m_user_text_le -> text();
 	for (int i = 0; i < m_parts.length(); i++) {
 		QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "text", m_parts[i] -> text(), text);
-		undo -> setText(tr("Modifier le texte d'un champ texte"));
+		undo -> setText(tr("Edit the text of a text field"));
 		undoStack().push(undo);
 	}
 }
@@ -330,7 +366,7 @@ void DynamicTextFieldEditor::on_m_size_sb_editingFinished()
 	font_.setPointSize(ui -> m_size_sb -> value());
 	for (int i = 0; i < m_parts.length(); i++) {
 		QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "font", m_parts[i] -> font(), font_);
-		undo -> setText(tr("Modifier la police d'un champ texte"));
+		undo -> setText(tr("Change the font of a text field"));
 		undoStack().push(undo);
 	}
 }
@@ -342,7 +378,7 @@ void DynamicTextFieldEditor::on_m_frame_cb_clicked()
 	for (int i = 0; i < m_parts.length(); i++) {
 		if(frame != m_parts[i] -> frame()) {
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "frame", m_parts[i] -> frame(), frame);
-			undo -> setText(tr("Modifier le cadre d'un champ texte"));
+			undo -> setText(tr("Modify the frame of a text field"));
 			undoStack().push(undo);
 		}
 	}
@@ -353,9 +389,11 @@ void DynamicTextFieldEditor::on_m_width_sb_editingFinished()
 	qreal width = (qreal)ui -> m_width_sb -> value();
 
 	for (int i = 0; i < m_parts.length(); i++) {
-		if(width != m_parts[i] -> textWidth()) {
+			//The box shows whole pixels: a width fitted to the text is not
+			//rounded just by leaving the box.
+		if(ui -> m_width_sb -> value() != qRound(m_parts[i] -> textWidth())) {
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "textWidth", m_parts[i] -> textWidth(), width);
-			undo -> setText(tr("Modifier la largeur d'un texte"));
+			undo -> setText(tr("Change the width of a text"));
 			undoStack().push(undo);
 		}
 	}
@@ -368,7 +406,7 @@ void DynamicTextFieldEditor::on_m_elmt_info_cb_activated(int index) {
 	for (int i = 0; i < m_parts.length(); i++) {
 		if(info != m_parts[i] -> infoName()) {
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "infoName", m_parts[i] -> infoName(), info);
-			undo->setText(tr("Modifier l'information d'un texte"));
+			undo->setText(tr("Edit text information"));
 			undoStack().push(undo);
 			m_parts[i]->setPlainText(
 						elementEditor()->elementScene()->elementData().m_informations.value(m_parts[i] -> infoName()).toString());
@@ -418,7 +456,7 @@ void DynamicTextFieldEditor::on_m_text_from_cb_activated(int index) {
 	for (int i = 0; i < m_parts.length(); i++) {
 		if(tf != m_parts[i] -> textFrom()) {
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "textFrom", m_parts[i] -> textFrom(), tf);
-			undo -> setText(tr("Modifier la source de texte, d'un texte"));
+			undo -> setText(tr("Change text source, text"));
 			undoStack().push(undo);
 		}
 	}
@@ -433,6 +471,14 @@ void DynamicTextFieldEditor::on_m_composite_text_pb_clicked()
 	}
 
 	CompositeTextEditDialog ctd(m_text_field.data() -> compositeText(), isReport, this);
+	if (type == ElementData::Terminal) {
+		ctd.addTerminalConductorInfo(terminalCount());
+	}
+	if (!isReport) {
+		const auto ed = elementEditor()->elementScene()->elementData();
+		ctd.addCustomInfo(ed.withCustomInfo(ed.m_informations));
+	}
+	DialogPlacement::placeBelow(&ctd, ui->m_composite_text_pb);
 	if(ctd.exec()) {
 		QString ct = ctd.plainText();
 		for (int i = 0; i < m_parts.length(); i++) {
@@ -447,15 +493,32 @@ void DynamicTextFieldEditor::on_m_composite_text_pb_clicked()
 
 void DynamicTextFieldEditor::on_m_alignment_pb_clicked()
 {
+	QList<Qt::Alignment> old_alignments;
+	for (PartDynamicTextField *part : std::as_const(m_parts))
+		old_alignments << part -> alignment();
+
 	AlignmentTextDialog atd(m_text_field.data() -> alignment(), this);
+	DialogPlacement::placeBelow(&atd, ui->m_alignment_pb);
+		//Each point picked shows at once. Closing the dialog makes one
+		//Undo step for each text field, from where it was to the end.
+	bool picked = false;
+	connect(&atd, &AlignmentTextDialog::alignmentChanged, this,
+			[this, &picked](Qt::Alignment alignment) {
+		picked = true;
+		for (PartDynamicTextField *part : std::as_const(m_parts))
+			part -> setAlignmentAtAnchor(alignment);
+	});
 	atd.exec();
+	if (!picked)
+		return;
 
 	for (int i = 0; i < m_parts.length(); i++) {
-		if(atd.alignment() != m_parts[i] -> alignment()) {
+		if(atd.alignment() != old_alignments[i]) {
 			QPropertyUndoCommand *undo =\
 				new QPropertyUndoCommand(
-					m_parts[i], "alignment", QVariant(m_parts[i] -> alignment()), QVariant(atd.alignment()));
-			undo -> setText(tr("Modifier l'alignement d'un champ texte"));
+					m_parts[i], "alignmentAtAnchor",
+					QVariant(old_alignments[i]), QVariant(atd.alignment()));
+			undo -> setText(tr("Modify the alignment of a text field"));
 			undoStack().push(undo);
 		}
 	}
@@ -464,14 +527,15 @@ void DynamicTextFieldEditor::on_m_alignment_pb_clicked()
 void DynamicTextFieldEditor::on_m_font_pb_clicked()
 {
 	bool ok;
-	QFont font_ = QFontDialog::getFont(&ok, m_text_field -> font(), this);
+	QFont font_ = QFontDialog::getFont(&ok, m_text_field -> font(), this, QString(),
+									   QFontDialog::DontUseNativeDialog);
 	if (ok && font_ != this -> font()) {
 		ui -> m_font_pb -> setText(font_.family());
 		ui -> m_size_sb -> setValue(font_.pointSize());
 
 		for (int i = 0; i < m_parts.length(); i++) {
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "font", m_parts[i] -> font(), font_);
-			undo -> setText(tr("Modifier la police d'un champ texte"));
+			undo -> setText(tr("Change the font of a text field"));
 			undoStack().push(undo);
 		}
 	}
@@ -485,7 +549,7 @@ void DynamicTextFieldEditor::m_color_kpb_changed(QColor newColor) {
 	for (int i = 0; i < m_parts.length(); i++) {
 		if(newColor != m_parts[i] -> color()) {
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "color", m_parts[i] -> color(), newColor);
-			undo -> setText(tr("Modifier la couleur d'un champ texte"));
+			undo -> setText(tr("Change the color of a text field"));
 			undoStack().push(undo);
 		}
 	}
@@ -498,7 +562,7 @@ void DynamicTextFieldEditor::on_m_keep_visual_rotation_cb_clicked()
 	for (int i = 0; i < m_parts.length(); i++) {
 		if(keep != m_parts[i] -> keepVisualRotation()) {
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "keepVisualRotation", m_parts[i] -> frame(), keep);
-			undo -> setText(tr("Modifier la conservation de l'angle"));
+			undo -> setText(tr("Modify the conservation of the angle"));
 			undoStack().push(undo);
 		}
 	}
@@ -511,7 +575,7 @@ void DynamicTextFieldEditor::on_m_rotation_point_center_cb_clicked()
 	for (int i = 0; i < m_parts.length(); i++) {
 		if (center != m_parts[i]->rotationPointCenter()) {
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(m_parts[i], "rotationPointCenter", m_parts[i]->rotationPointCenter(), center);
-			undo->setText(tr("Modifier le point de rotation d'un champ texte"));
+			undo->setText(tr("Change the rotation point of a text field"));
 			undoStack().push(undo);
 		}
 	}

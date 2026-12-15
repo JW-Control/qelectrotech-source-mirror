@@ -18,11 +18,21 @@
 #ifndef PROJECTCONFIGPAGES_H
 #define PROJECTCONFIGPAGES_H
 #include "configpage.h"
+#include <projectcheck/checksettings.h>
+#include <QHash>
+#include <QPointer>
+#include <QSet>
+#include <QVector>
+#include <autoNum/autonumschemecommand.h>
 
 class QLabel;
+class QComboBox;
 class QLineEdit;
 class QCheckBox;
+class QRadioButton;
 class QPushButton;
+class QSpinBox;
+class QGroupBox;
 class QETProject;
 class BorderPropertiesWidget;
 class ConductorPropertiesWidget;
@@ -30,6 +40,11 @@ class DiagramContextWidget;
 class ReportPropertieWidget;
 class XRefPropertiesWidget;
 class SelectAutonumW;
+class QTabWidget;
+class QGroupBox;
+class Element;
+class QTableWidget;
+class ElementAutoNumSchemeCommand;
 class FolioAutonumberingW;
 class FormulaAutonumberingW;
 class AutoNumberingManagementW;
@@ -111,8 +126,21 @@ class ProjectMainConfigPage : public ProjectConfigPage {
 	void readValuesFromProject() override;
 	void adjustReadOnly() override;
 
+	signals:
+		/// The drawing scale or the module M shown changed: pixels per
+		/// millimetre of a project drawn to scale, 0 in pixels
+	void paperPxPerMmChanged(qreal px_per_mm);
+		/// The user picked a drawing standard in the list: its stored
+		/// name ("iec", "nfpa"), empty for As before
+	void drawingStandardChosen(const QString &name);
+
 	private slots:
 	void resetUsageTracker();
+	void updateWiringRulesWidgets();
+	void updateCheckOptionsWidgets();
+	void updateModuleEnabled();
+	void updateWireTextsIecEnabled();
+	void emitPaperPxPerMm();
 
 	// attributes
 	protected:
@@ -125,6 +153,50 @@ class ProjectMainConfigPage : public ProjectConfigPage {
 	QLabel *usage_value_;
 	QCheckBox *usage_enabled_cb_;
 	QPushButton *usage_reset_pb_;
+	QLabel *wire_hops_label_;
+	QComboBox *wire_hops_cb_;
+	QCheckBox *upright_symbol_texts_cb_;
+	QCheckBox *m_designation_side_cb = nullptr;
+	QCheckBox *m_contacts_iec_cb = nullptr;
+	QCheckBox *m_plant_location_cb;
+	QLabel *m_designation_display_label;
+	QComboBox *m_designation_display_cb;
+	QLabel *m_drawing_standard_label;
+	QComboBox *m_drawing_standard_cb;
+	QCheckBox *m_wire_texts_iec_cb;
+	QCheckBox *m_wire_texts_clear_cb;
+	QLabel *m_scale_label;
+	QComboBox *m_scale_cb;
+	QLabel *m_module_label;
+	QComboBox *m_module_cb;
+	QCheckBox *m_symbol_iso_widths_cb;
+	QCheckBox *m_follow_device_types_cb;
+	QCheckBox *chained_reports_cb_;
+	QCheckBox *m_bridges_join_cb = nullptr;
+	QGroupBox *chained_key_gb_;
+	QRadioButton *chained_key_label_rb_;
+	QRadioButton *chained_key_function_rb_;
+	QGroupBox *terminal_label_gb_;
+	QRadioButton *terminal_label_combined_rb_;
+	QRadioButton *terminal_label_split_rb_;
+	QLabel *terminal_label_help_;
+	QGroupBox *wiring_rules_gb_;
+	QCheckBox *use_application_rules_cb_;
+	QLabel *max_wires_label_;
+	QSpinBox *max_wires_sb_;
+	QCheckBox *one_wire_per_report_cb_;
+	QLabel *wiring_rules_off_label_;
+	QGroupBox *m_check_options_gb;
+	QCheckBox *m_check_options_application_cb;
+	QHash<CheckSettings::Option, QCheckBox *> m_check_option_cbs;
+	QLabel *m_check_rules_label;
+	QHash<ProjectCheck::Kind, QCheckBox *> m_check_rule_cbs;
+	QSet<ProjectCheck::Kind> m_check_rules_touched;
+	QLabel *origin_label_;
+	QComboBox *origin_cb_;
+	QLabel *m_missing_layer_label = nullptr;
+	QComboBox *m_missing_layer_policy_cb = nullptr;
+	QComboBox *m_missing_layer_fallback_cb = nullptr;
 };
 
 class ProjectAutoNumConfigPage : public ProjectConfigPage {
@@ -139,6 +211,9 @@ class ProjectAutoNumConfigPage : public ProjectConfigPage {
 		QIcon icon() const override;
 		void applyProjectConf() override;
 		virtual void changeToTab(int);
+			///Jump straight to the cable tab (used when the cable tool
+			///asks whether a numbering rule should be defined)
+		void changeToCableTab();
 	protected:
 		void initWidgets() override;
 		void initLayout() override {}
@@ -156,9 +231,38 @@ class ProjectAutoNumConfigPage : public ProjectConfigPage {
 		void updateContextElement(const QString&);//element
 		void saveContextElement();
 		void removeContextElement();
+		void saveContextCable();     //cable: one rule, no name to pick
+		void removeContextCable();
+		void newContextElement();
+		void renameContextElement();
+		void refreshElementSchemes(const QString &selected);
+		void refreshElementUsers();
+		void assignFreeNumber();
+		void updateAssignNumberButton();
+		void newContextConductor();
+		void renameContextConductor();
+		void newContextFolio();
+		void renameContextFolio();
+		QString askElementSchemeName(const QString &title, QString name,
+									 const QString &ignored_title);
+		bool pushElementSchemeCommand(ElementAutoNumSchemeCommand *cmd);
+		void importFromProject();
 
 		void applyAutoNum();
 		void applyManagement();
+
+	private:
+			//Conductor and folio numberings
+		using SchemeKind = AutoNumSchemeCommand::Kind;
+		SelectAutonumW *sawFor(SchemeKind kind) const;
+		void refreshSchemes(SchemeKind kind, const QString &selected);
+		void refreshSchemeUsers(SchemeKind kind);
+		QString askSchemeName(SchemeKind kind, const QString &title, QString name,
+							  const QString &ignored_title);
+		void newScheme(SchemeKind kind);
+		void renameScheme(SchemeKind kind);
+		void saveScheme(SchemeKind kind);
+		void removeScheme(SchemeKind kind);
 
 	signals:
 		void setAutoNum(QString);
@@ -171,8 +275,19 @@ class ProjectAutoNumConfigPage : public ProjectConfigPage {
 		SelectAutonumW        *m_saw_conductor;
 		SelectAutonumW        *m_saw_folio;
 		SelectAutonumW        *m_saw_element;
+		SelectAutonumW        *m_saw_cable;
+		QTabWidget            *m_tab_widget = nullptr;
+		QGroupBox             *m_conductor_users_box = nullptr;
+		QTableWidget          *m_conductor_users = nullptr;
+		QGroupBox             *m_folio_users_box = nullptr;
+		QTableWidget          *m_folio_users = nullptr;
+		QGroupBox             *m_element_users_box = nullptr;
+		QTableWidget          *m_element_users = nullptr;
+		QPushButton           *m_assign_number_pb = nullptr;
+		QVector<QPointer<Element>> m_element_rows;   ///< the element of each row of the table, none for a gap
 		FolioAutonumberingW   *m_faw;
 		AutoNumberingManagementW *m_amw;
+		QPushButton           *m_import_pb = nullptr;
 
 };
 

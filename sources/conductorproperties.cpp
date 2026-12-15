@@ -217,10 +217,22 @@ void SingleLineProperties::drawPen(QPainter *painter,
 */
 void SingleLineProperties::toXml(QDomElement &e) const
 {
-	e.setAttribute("ground",  hasGround  ? "true" : "false");
-	e.setAttribute("neutral", hasNeutral ? "true" : "false");
-	e.setAttribute("phase",   phases);
-	if (isPen()) e.setAttribute("pen", "true");
+	for (const auto &attribute : attributes())
+		e.setAttribute(attribute.first, attribute.second);
+}
+
+/**
+	@brief SingleLineProperties::attributes
+	@return the attributes toXml() writes, in its order
+*/
+QList<QPair<QString, QString>> SingleLineProperties::attributes() const
+{
+	QList<QPair<QString, QString>> a;
+	a << qMakePair(QStringLiteral("ground"), QString::fromLatin1(hasGround ? "true" : "false"));
+	a << qMakePair(QStringLiteral("neutral"), QString::fromLatin1(hasNeutral ? "true" : "false"));
+	a << qMakePair(QStringLiteral("phase"), QString::number(phases));
+	if (isPen()) a << qMakePair(QStringLiteral("pen"), QStringLiteral("true"));
+	return a;
 }
 
 /**
@@ -268,41 +280,98 @@ ConductorProperties::~ConductorProperties()
 */
 void ConductorProperties::toXml(QDomElement &e) const
 {
-	e.setAttribute("type", typeToString(type));
+	for (const auto &attribute : attributes())
+		e.setAttribute(attribute.first, attribute.second);
+}
+
+/**
+	@brief ConductorProperties::attributes
+	@return the attributes toXml() writes, in the order it writes them: the
+	project database stores a placed wire's properties as these.
+*/
+QList<QPair<QString, QString>> ConductorProperties::attributes() const
+{
+	QList<QPair<QString, QString>> a;
+	auto add = [&a](const char *name, const QString &value) {
+		a << qMakePair(QString::fromLatin1(name), value);
+	};
+	add("type", typeToString(type));
 
 	if (color != QColor(Qt::black))
-		e.setAttribute("color", color.name());
+		add("color", color.name());
 
-	e.setAttribute("bicolor", m_bicolor? "true" : "false");
-	e.setAttribute("color2", m_color_2.name());
-	e.setAttribute("dash-size", QString::number(m_dash_size));
+	add("bicolor", m_bicolor? "true" : "false");
+	add("color2", m_color_2.name());
+	add("dash-size", QString::number(m_dash_size));
+
+		//Written only when set, so a project without a custom pattern
+		//is saved exactly as before
+	if (m_dash_pattern != ConductorDashPattern())
+	{
+		add("custom-dash-pattern", m_dash_pattern.enabled? "true" : "false");
+		add("pattern-dash", QString::number(m_dash_pattern.dash, 'g', 17));
+		add("pattern-gap", QString::number(m_dash_pattern.gap, 'g', 17));
+		add("pattern-dot", QString::number(m_dash_pattern.dot, 'g', 17));
+		add("pattern-dot-gap", QString::number(m_dash_pattern.dot_gap, 'g', 17));
+	}
 
 	if (type == Single)
-		singleLineProperties.toXml(e);
+		a << singleLineProperties.attributes();
 
-	e.setAttribute("num", text);
-	e.setAttribute("text_color", text_color.name());
-	e.setAttribute("formula", m_formula);
-	e.setAttribute("cable", m_cable);
-	e.setAttribute("bus", m_bus);
-	e.setAttribute("function", m_function);
-	e.setAttribute("tension_protocol", m_tension_protocol);
-	e.setAttribute("conductor_color", m_wire_color);
-	e.setAttribute("conductor_section", m_wire_section);
-	e.setAttribute("numsize", QString::number(text_size));
-	e.setAttribute("condsize", QString::number(cond_size));
-	e.setAttribute("displaytext", m_show_text);
-	e.setAttribute("onetextperfolio", m_one_text_per_folio);
-	e.setAttribute("vertirotatetext", QString::number(verti_rotate_text));
-	e.setAttribute("horizrotatetext", QString::number(horiz_rotate_text));
+	add("num", text);
+	add("text_color", text_color.name());
+	add("formula", m_formula);
+	add("cable", m_cable);
+	if (!m_cable_uuid.isNull())
+	{
+			//Only written when there is a cable: a conductor which is no
+			//part of one keeps whatever cable text it had and no reference
+			//at all, so a hand written value is never mistaken for a
+			//generated one.
+		add("cable_uuid", m_cable_uuid.toString());
+		add("cable_slot", QString::number(m_cable_slot));
+	}
+	add("bus", m_bus);
+	add("function", m_function);
+		//Written only when set, so a conductor without a potential type
+		//is saved exactly as before
+	if (!m_potential_type.isEmpty())
+		add("potential_type", m_potential_type);
+	add("tension_protocol", m_tension_protocol);
+	add("conductor_color", m_wire_color);
+	add("conductor_section", m_wire_section);
+		//Only written when set: a project which does not use it stays
+		//exactly as it was
+	if (!m_conductor_type.isEmpty())
+		add("conductor_type", m_conductor_type);
+	add("numsize", QString::number(text_size));
+	add("condsize", QString::number(cond_size));
+	add("displaytext", QString::number(m_show_text));
+	add("onetextperfolio", QString::number(m_one_text_per_folio));
+	add("vertirotatetext", QString::number(verti_rotate_text));
+	add("horizrotatetext", QString::number(horiz_rotate_text));
+		//Only written when shown: a project without marks stays as it was
+	if (m_definition_mark) {
+		add("definition_mark", QStringLiteral("1"));
+		add("definition_mark_at", QString::number(m_definition_mark_at));
+		if (m_definition_mark_hides_text)
+			add("definition_mark_hides_text", QStringLiteral("1"));
+	}
+	if (m_end_labels)
+		add("end_labels", QStringLiteral("1"));
+		//Only written when set: a project which blocks nothing is saved
+		//exactly as before
+	if (m_block_global_overwrite)
+		add("block_global_overwrite", QStringLiteral("true"));
 
 	QMetaEnum me = QMetaEnum::fromType<Qt::Alignment>();
-	e.setAttribute("horizontal-alignment", me.valueToKey(m_horizontal_alignment));
-	e.setAttribute("vertical-alignment", me.valueToKey(m_vertical_alignment));
+	add("horizontal-alignment", QString::fromLatin1(me.valueToKey(m_horizontal_alignment)));
+	add("vertical-alignment", QString::fromLatin1(me.valueToKey(m_vertical_alignment)));
 
 	QString conductor_style = writeStyle();
 	if (!conductor_style.isEmpty())
-		e.setAttribute("style", conductor_style);
+		add("style", conductor_style);
+	return a;
 }
 
 
@@ -325,6 +394,15 @@ void ConductorProperties::fromXml(QDomElement &e)
 
 	m_dash_size = e.attribute("dash-size", QString::number(1)).toInt();
 
+	m_dash_pattern = ConductorDashPattern();
+	m_dash_pattern.enabled = e.attribute("custom-dash-pattern", "false") == "true";
+	m_dash_pattern.dash    = e.attribute("pattern-dash", "6").toDouble();
+	m_dash_pattern.gap     = e.attribute("pattern-gap", "4").toDouble();
+	m_dash_pattern.dot     = e.attribute("pattern-dot", "1").toDouble();
+	m_dash_pattern.dot_gap = e.attribute("pattern-dot-gap", "4").toDouble();
+	if (!m_dash_pattern.valid())
+		m_dash_pattern = ConductorDashPattern();
+
 		// read style of conductor
 	readStyle(e.attribute("style"));
 
@@ -343,17 +421,27 @@ void ConductorProperties::fromXml(QDomElement &e)
 	text_color = (xml_text_color.isValid()? xml_text_color : QColor(Qt::black));
 	m_formula            = e.attribute("formula");
 	m_cable              = e.attribute("cable");
+	m_cable_uuid         = QUuid(e.attribute("cable_uuid"));
+	m_cable_slot         = e.attribute("cable_slot", QString::number(-1)).toInt();
 	m_bus                = e.attribute("bus");
 	m_function           = e.attribute("function");
+	m_potential_type     = e.attribute("potential_type");
 	m_tension_protocol   = e.attribute("tension_protocol");
 	m_wire_color         = e.attribute("conductor_color");
 	m_wire_section       = e.attribute("conductor_section");
+	m_conductor_type     = e.attribute("conductor_type");
 	text_size            = e.attribute("numsize", QString::number(9)).toInt();
 	cond_size            = e.attribute("condsize", QString::number(1)).toDouble();
 	m_show_text          = e.attribute("displaytext", QString::number(1)).toInt();
 	m_one_text_per_folio = e.attribute("onetextperfolio", QString::number(0)).toInt();
 	verti_rotate_text    = e.attribute("vertirotatetext").toDouble();
 	horiz_rotate_text    = e.attribute("horizrotatetext").toDouble();
+	m_definition_mark    = e.attribute("definition_mark").toInt();
+	m_definition_mark_at = e.attribute("definition_mark_at", QStringLiteral("-1")).toDouble();
+	m_definition_mark_hides_text = e.attribute("definition_mark_hides_text").toInt();
+	m_end_labels         = e.attribute("end_labels").toInt();
+	m_block_global_overwrite = e.attribute("block_global_overwrite") == QLatin1String("true");
+	if (!qIsFinite(m_definition_mark_at) || m_definition_mark_at > 1) m_definition_mark_at = -1;
 
 	QMetaEnum me = QMetaEnum::fromType<Qt::Alignment>();
 	m_horizontal_alignment = Qt::Alignment(
@@ -380,6 +468,11 @@ void ConductorProperties::toSettings(QSettings &settings, const QString &prefix)
 	settings.setValue(prefix + "bicolor", m_bicolor);
 	settings.setValue(prefix + "color2", m_color_2.name());
 	settings.setValue(prefix + "dash-size", m_dash_size);
+	settings.setValue(prefix + "custom-dash-pattern", m_dash_pattern.enabled);
+	settings.setValue(prefix + "pattern-dash", m_dash_pattern.dash);
+	settings.setValue(prefix + "pattern-gap", m_dash_pattern.gap);
+	settings.setValue(prefix + "pattern-dot", m_dash_pattern.dot);
+	settings.setValue(prefix + "pattern-dot-gap", m_dash_pattern.dot_gap);
 	settings.setValue(prefix + "style", writeStyle());
 	settings.setValue(prefix + "type", typeToString(type));
 	settings.setValue(prefix + "text", text);
@@ -390,6 +483,8 @@ void ConductorProperties::toSettings(QSettings &settings, const QString &prefix)
 	settings.setValue(prefix + "function", m_function);
 	settings.setValue(prefix + "tension_protocol", m_tension_protocol);
 	settings.setValue(prefix + "conductor_color", m_wire_color);
+	if (!m_conductor_type.isEmpty())
+		settings.setValue(prefix + "conductor_type", m_conductor_type);
 	settings.setValue(prefix + "conductor_section", m_wire_section);
 	settings.setValue(prefix + "textsize", QString::number(text_size));
 	settings.setValue(prefix + "size", QString::number(cond_size));
@@ -397,6 +492,9 @@ void ConductorProperties::toSettings(QSettings &settings, const QString &prefix)
 	settings.setValue(prefix + "onetextperfolio", m_one_text_per_folio);
 	settings.setValue(prefix + "vertirotatetext", QString::number(verti_rotate_text));
 	settings.setValue(prefix + "horizrotatetext", QString::number(horiz_rotate_text));
+	settings.setValue(prefix + "definition_mark", m_definition_mark);
+	settings.setValue(prefix + "definition_mark_hides_text", m_definition_mark_hides_text);
+	settings.setValue(prefix + "end_labels", m_end_labels);
 
 	QMetaEnum me = QMetaEnum::fromType<Qt::Alignment>();
 	settings.setValue(prefix + "horizontal-alignment", me.valueToKey(m_horizontal_alignment));
@@ -419,6 +517,14 @@ void ConductorProperties::fromSettings(QSettings &settings, const QString &prefi
 
 	m_bicolor   = settings.value(prefix + "bicolor", false).toBool();
 	m_dash_size = settings.value(prefix + "dash-size", 1).toInt();
+	m_dash_pattern = ConductorDashPattern();
+	m_dash_pattern.enabled = settings.value(prefix + "custom-dash-pattern", false).toBool();
+	m_dash_pattern.dash    = settings.value(prefix + "pattern-dash", 6).toDouble();
+	m_dash_pattern.gap     = settings.value(prefix + "pattern-gap", 4).toDouble();
+	m_dash_pattern.dot     = settings.value(prefix + "pattern-dot", 1).toDouble();
+	m_dash_pattern.dot_gap = settings.value(prefix + "pattern-dot-gap", 4).toDouble();
+	if (!m_dash_pattern.valid())
+		m_dash_pattern = ConductorDashPattern();
 
 	QString setting_type = settings.value(prefix + "type", typeToString(Multi)).toString();
 	type = (setting_type == typeToString(Single)? Single : Multi);
@@ -434,13 +540,20 @@ void ConductorProperties::fromSettings(QSettings &settings, const QString &prefi
 	m_function           = settings.value(prefix + "function", "").toString();
 	m_tension_protocol   = settings.value(prefix + "tension_protocol", "").toString();
 	m_wire_color         = settings.value(prefix + "conductor_color", "").toString();
+	m_conductor_type     = settings.value(prefix + "conductor_type", "").toString();
 	m_wire_section       = settings.value(prefix + "conductor_section", "").toString();
 	text_size            = settings.value(prefix + "textsize", "7").toInt();
-	cond_size            = settings.value(prefix + "size", "1").toInt();
+		// Saved with QString::number(cond_size): a decimal such as 1.4,
+		// which toInt() would read as 0.
+	cond_size            = settings.value(prefix + "size", "1").toDouble();
+	if (!qIsFinite(cond_size) || cond_size <= 0) cond_size = 1;
 	m_show_text          = settings.value(prefix + "displaytext", true).toBool();
 	m_one_text_per_folio = settings.value(prefix + "onetextperfolio", false).toBool();
 	verti_rotate_text    = settings.value((prefix + "vertirotatetext"), "270").toDouble();
 	horiz_rotate_text    = settings.value((prefix + "horizrotatetext"), "0").toDouble();
+	m_definition_mark    = settings.value(prefix + "definition_mark", false).toBool();
+	m_definition_mark_hides_text = settings.value(prefix + "definition_mark_hides_text", false).toBool();
+	m_end_labels         = settings.value(prefix + "end_labels", false).toBool();
 
 	QMetaEnum me = QMetaEnum::fromType<Qt::Alignment>();
 	m_horizontal_alignment = Qt::Alignment(me.keyToValue(settings.value(prefix + "horizontal-alignment", "AlignBottom").toString().toStdString().data()));
@@ -463,6 +576,31 @@ QString ConductorProperties::typeToString(ConductorType t)
 }
 
 /**
+	@brief ConductorProperties::followDrawingStandard
+	Place the text as the drawing standard chosen asks: IEC 61082-1
+	(7.1.3.5) puts it above a horizontal conductor and to the left of a
+	vertical one (@p iec), QElectroTech has always put it below and to
+	the right. Only a side still as the other standard gives it changes,
+	so a side the user chose is kept.
+	@return true when a side changed
+*/
+bool ConductorProperties::followDrawingStandard(bool iec)
+{
+	const Qt::Alignment from_horizontal = iec ? Qt::AlignBottom : Qt::AlignTop;
+	const Qt::Alignment from_vertical   = iec ? Qt::AlignRight  : Qt::AlignLeft;
+	bool changed = false;
+	if (m_horizontal_alignment == from_horizontal) {
+		m_horizontal_alignment = iec ? Qt::AlignTop : Qt::AlignBottom;
+		changed = true;
+	}
+	if (m_vertical_alignment == from_vertical) {
+		m_vertical_alignment = iec ? Qt::AlignLeft : Qt::AlignRight;
+		changed = true;
+	}
+	return changed;
+}
+
+/**
 	@brief ConductorProperties::applyForEqualAttributes
 	Test each attribute of properties in the list separatly.
 	For each attributes, if is equal, the attribute is apply to this.
@@ -482,15 +620,18 @@ void ConductorProperties::applyForEqualAttributes(QList<ConductorProperties> lis
 		m_bicolor            = cp.m_bicolor;
 		m_color_2            = cp.m_color_2;
 		m_dash_size          = cp.m_dash_size;
+		m_dash_pattern       = cp.m_dash_pattern;
 		text                 = cp.text;
 		text_color           = cp.text_color;
 		m_formula            = cp.m_formula;
 		m_cable              = cp.m_cable;
 		m_bus                = cp.m_bus;
 		m_function           = cp.m_function;
+		m_potential_type     = cp.m_potential_type;
 		m_tension_protocol   = cp.m_tension_protocol;
 		m_wire_color         = cp.m_wire_color;
 		m_wire_section       = cp.m_wire_section;
+		m_conductor_type     = cp.m_conductor_type;
 		text_size            = cp.text_size;
 		cond_size            = cp.cond_size;
 		m_show_text          = cp.m_show_text;
@@ -499,6 +640,11 @@ void ConductorProperties::applyForEqualAttributes(QList<ConductorProperties> lis
 		horiz_rotate_text    = cp.horiz_rotate_text;
 		m_vertical_alignment = cp.m_vertical_alignment;
 		m_horizontal_alignment = cp.m_horizontal_alignment;
+		style                = cp.style;
+		m_definition_mark    = cp.m_definition_mark;
+		m_definition_mark_at = cp.m_definition_mark_at;
+		m_definition_mark_hides_text = cp.m_definition_mark_hides_text;
+		m_end_labels         = cp.m_end_labels;
 
 		return;
 	}
@@ -553,6 +699,34 @@ void ConductorProperties::applyForEqualAttributes(QList<ConductorProperties> lis
 	}
 	if (equal)
 		m_dash_size = i_value;
+	equal = true;
+
+		//Dash pattern, each length on its own
+	const auto common_pattern_field = [this, &clist](auto member) {
+		const auto value = clist.first().m_dash_pattern.*member;
+		for (const ConductorProperties &cp : clist)
+		{
+			if (cp.m_dash_pattern.*member != value)
+				return;
+		}
+		m_dash_pattern.*member = value;
+	};
+	common_pattern_field(&ConductorDashPattern::enabled);
+	common_pattern_field(&ConductorDashPattern::dash);
+	common_pattern_field(&ConductorDashPattern::gap);
+	common_pattern_field(&ConductorDashPattern::dot);
+	common_pattern_field(&ConductorDashPattern::dot_gap);
+
+		//style
+	Qt::PenStyle pen_style;
+	pen_style = clist.first().style;
+	for(ConductorProperties cp : clist)
+	{
+		if (cp.style != pen_style)
+			equal = false;
+	}
+	if (equal)
+		style = pen_style;
 	equal = true;
 
 		//text
@@ -621,6 +795,17 @@ void ConductorProperties::applyForEqualAttributes(QList<ConductorProperties> lis
 		m_function = s_value;
 	equal = true;
 
+		//Potential type
+	s_value = clist.first().m_potential_type;
+	for(ConductorProperties cp : clist)
+	{
+		if (cp.m_potential_type != s_value)
+			equal = false;
+	}
+	if (equal)
+		m_potential_type = s_value;
+	equal = true;
+
 		//Tension protocol
 	s_value = clist.first().m_tension_protocol;
 	for(ConductorProperties cp : clist)
@@ -652,6 +837,17 @@ void ConductorProperties::applyForEqualAttributes(QList<ConductorProperties> lis
 	}
 	if (equal)
 		m_wire_section = s_value;
+	equal = true;
+
+		//Conductor type
+	s_value = clist.first().m_conductor_type;
+	for(ConductorProperties cp : clist)
+	{
+		if (cp.m_conductor_type != s_value)
+			equal = false;
+	}
+	if (equal)
+		m_conductor_type = s_value;
 	equal = true;
 
 
@@ -686,6 +882,47 @@ void ConductorProperties::applyForEqualAttributes(QList<ConductorProperties> lis
 	}
 	if (equal)
 		m_show_text = b_value;
+	equal = true;
+
+		//Definition mark, and where it stands
+	b_value = clist.first().m_definition_mark;
+	for(ConductorProperties cp : clist)
+	{
+		if (cp.m_definition_mark != b_value)
+			equal = false;
+	}
+	if (equal)
+		m_definition_mark = b_value;
+	equal = true;
+
+	d_value = clist.first().m_definition_mark_at;
+	for(ConductorProperties cp : clist)
+	{
+		if (cp.m_definition_mark_at != d_value)
+			equal = false;
+	}
+	if (equal)
+		m_definition_mark_at = d_value;
+	equal = true;
+
+	b_value = clist.first().m_definition_mark_hides_text;
+	for(ConductorProperties cp : clist)
+	{
+		if (cp.m_definition_mark_hides_text != b_value)
+			equal = false;
+	}
+	if (equal)
+		m_definition_mark_hides_text = b_value;
+	equal = true;
+
+	b_value = clist.first().m_end_labels;
+	for(ConductorProperties cp : clist)
+	{
+		if (cp.m_end_labels != b_value)
+			equal = false;
+	}
+	if (equal)
+		m_end_labels = b_value;
 	equal = true;
 
 		//One text per folio
@@ -745,6 +982,208 @@ void ConductorProperties::applyForEqualAttributes(QList<ConductorProperties> lis
 }
 
 /**
+	@brief ConductorProperties::applyChanges
+	Copy into this every attribute that differs between before and after,
+	and leave every other attribute as it is. The Selection properties
+	panel applies an edit this way, so a conductor keeps everything the
+	user did not change: its own text, function, cable... and any value
+	the panel cannot show exactly. A core of a cable keeps its section,
+	colour and type as well: those three come from the cable.
+	@param before : the properties as they were shown to the user
+	@param after : the properties after the user's edit
+*/
+void ConductorProperties::applyChanges(const ConductorProperties &before,
+				       const ConductorProperties &after)
+{
+	const auto take = [](auto &mine, const auto &was, const auto &now) {
+		if (was != now)
+			mine = now;
+	};
+
+	take(type,                   before.type,                   after.type);
+	take(color,                  before.color,                  after.color);
+	take(m_bicolor,              before.m_bicolor,              after.m_bicolor);
+	take(m_color_2,              before.m_color_2,              after.m_color_2);
+	take(m_dash_size,            before.m_dash_size,            after.m_dash_size);
+	take(m_dash_pattern.enabled, before.m_dash_pattern.enabled, after.m_dash_pattern.enabled);
+	take(m_dash_pattern.dash,    before.m_dash_pattern.dash,    after.m_dash_pattern.dash);
+	take(m_dash_pattern.gap,     before.m_dash_pattern.gap,     after.m_dash_pattern.gap);
+	take(m_dash_pattern.dot,     before.m_dash_pattern.dot,     after.m_dash_pattern.dot);
+	take(m_dash_pattern.dot_gap, before.m_dash_pattern.dot_gap, after.m_dash_pattern.dot_gap);
+	take(style,                  before.style,                  after.style);
+	take(text,                   before.text,                   after.text);
+	take(text_color,             before.text_color,             after.text_color);
+	take(m_formula,              before.m_formula,              after.m_formula);
+	take(m_cable,                before.m_cable,                after.m_cable);
+	take(m_bus,                  before.m_bus,                  after.m_bus);
+	take(m_function,             before.m_function,             after.m_function);
+	take(m_potential_type,       before.m_potential_type,       after.m_potential_type);
+	take(m_tension_protocol,     before.m_tension_protocol,     after.m_tension_protocol);
+		//A core of a cable takes its section, colour and type from its
+		//cable: no edit writes over those three, the way a potential and
+		//the conductor dialog leave a core alone
+		//(@see Conductor::setPropertyToPotential)
+	if (m_cable_uuid.isNull()) {
+		take(m_wire_color,       before.m_wire_color,       after.m_wire_color);
+		take(m_wire_section,     before.m_wire_section,     after.m_wire_section);
+		take(m_conductor_type,   before.m_conductor_type,   after.m_conductor_type);
+	}
+	take(m_show_text,            before.m_show_text,            after.m_show_text);
+	take(text_size,              before.text_size,              after.text_size);
+	take(cond_size,              before.cond_size,              after.cond_size);
+	take(verti_rotate_text,      before.verti_rotate_text,      after.verti_rotate_text);
+	take(horiz_rotate_text,      before.horiz_rotate_text,      after.horiz_rotate_text);
+	take(m_one_text_per_folio,   before.m_one_text_per_folio,   after.m_one_text_per_folio);
+	take(m_horizontal_alignment, before.m_horizontal_alignment, after.m_horizontal_alignment);
+	take(m_vertical_alignment,   before.m_vertical_alignment,   after.m_vertical_alignment);
+	take(m_definition_mark,      before.m_definition_mark,      after.m_definition_mark);
+	take(m_definition_mark_at,  before.m_definition_mark_at,  after.m_definition_mark_at);
+	take(m_definition_mark_hides_text, before.m_definition_mark_hides_text, after.m_definition_mark_hides_text);
+	take(m_end_labels,           before.m_end_labels,           after.m_end_labels);
+
+		//Single-line symbols, one by one
+	SingleLineProperties slp_before = before.singleLineProperties;
+	SingleLineProperties slp_after  = after.singleLineProperties;
+	take(singleLineProperties.hasGround,  slp_before.hasGround,  slp_after.hasGround);
+	take(singleLineProperties.hasNeutral, slp_before.hasNeutral, slp_after.hasNeutral);
+	take(singleLineProperties.is_pen,     slp_before.is_pen,     slp_after.is_pen);
+	if (slp_before.phasesCount() != slp_after.phasesCount())
+		singleLineProperties.setPhasesCount(slp_after.phasesCount());
+}
+
+/**
+	@brief ConductorProperties::applyTensionProtocolChange
+	Copy into this the voltage / protocol when it differs between before
+	and after, and leave every other attribute as it is. This is the one
+	property a bridge carries over the wires it sits on (@see
+	BridgeManager::writeInformation): the voltage / protocol describes
+	the electrical node itself, while the text, the function, the wire
+	color... describe one wire and stay local to it.
+
+	Both arguments describe one edit -- what was shown to the user, and
+	what the user made of it -- so that only an edit which really
+	changed the voltage / protocol passes it on. Passing the far wire's
+	own properties as @a before instead would make every edit overwrite
+	its voltage: the two sides differ on that field just as often as
+	not, so the comparison would hold no matter what was edited.
+	@param before : the properties as they were shown to the user
+	@param after : the properties after the user's edit
+*/
+void ConductorProperties::applyTensionProtocolChange(const ConductorProperties &before,
+						     const ConductorProperties &after)
+{
+	if (before.m_tension_protocol != after.m_tension_protocol)
+		m_tension_protocol = after.m_tension_protocol;
+}
+
+/**
+	@brief ConductorProperties::applyNodePropertiesChange
+	Copy into this the fields a function separated terminal element lets
+	through, when they differ between before and after, and leave every
+	other attribute as it is (@see Conductor::functionSeparatedConductors):
+	the voltage / protocol, which describes the electrical node itself,
+	and the drawing of the wire -- colour, line style and width -- which
+	the node draws the same on both sides of the separation. The text,
+	the function, the wire color... describe one side of the separation
+	and stay local to it.
+
+	Both arguments describe one edit, as for
+	applyTensionProtocolChange(): only an edit which really changed one
+	of those fields passes it on.
+	@param before : the properties as they were shown to the user
+	@param after : the properties after the user's edit
+*/
+void ConductorProperties::applyNodePropertiesChange(const ConductorProperties &before,
+						    const ConductorProperties &after)
+{
+	const auto take = [](auto &mine, const auto &was, const auto &now) {
+		if (was != now)
+			mine = now;
+	};
+
+	take(m_tension_protocol, before.m_tension_protocol, after.m_tension_protocol);
+	take(color,                  before.color,                  after.color);
+	take(m_bicolor,              before.m_bicolor,              after.m_bicolor);
+	take(m_color_2,              before.m_color_2,              after.m_color_2);
+	take(style,                  before.style,                  after.style);
+	take(m_dash_size,            before.m_dash_size,            after.m_dash_size);
+	take(m_dash_pattern.enabled, before.m_dash_pattern.enabled, after.m_dash_pattern.enabled);
+	take(m_dash_pattern.dash,    before.m_dash_pattern.dash,    after.m_dash_pattern.dash);
+	take(m_dash_pattern.gap,     before.m_dash_pattern.gap,     after.m_dash_pattern.gap);
+	take(m_dash_pattern.dot,     before.m_dash_pattern.dot,     after.m_dash_pattern.dot);
+	take(m_dash_pattern.dot_gap, before.m_dash_pattern.dot_gap, after.m_dash_pattern.dot_gap);
+	take(cond_size,              before.cond_size,              after.cond_size);
+}
+
+/**
+	@brief ConductorProperties::applyAgreedNodeProperties
+	Copy into this the fields a function separated terminal element lets
+	through (@see applyNodePropertiesChange) that every properties of
+	@p list agrees on; a field they do not agree on is left as it is.
+
+	A new conductor whose own side of the separation holds no wire takes
+	those fields from the wires the other side holds this way: as if the
+	terminal had no function separation, the drawing and the voltage of
+	the node cross, while the wire's own text and number stay new
+	(@see Conductor::applySeparatedNodeProperties).
+	@param list : the properties to take the fields from
+*/
+void ConductorProperties::applyAgreedNodeProperties(const QList<ConductorProperties> &list)
+{
+	if (list.isEmpty()) {
+		return;
+	}
+	const ConductorProperties &first = list.first();
+	const auto take = [&first, &list](auto &mine, auto field) {
+		for (const ConductorProperties &p : list) {
+			if (p.*field != first.*field) {
+				return;
+			}
+		}
+		mine = first.*field;
+	};
+
+	take(m_tension_protocol, &ConductorProperties::m_tension_protocol);
+	take(color,                  &ConductorProperties::color);
+	take(m_bicolor,              &ConductorProperties::m_bicolor);
+	take(m_color_2,              &ConductorProperties::m_color_2);
+	take(style,                  &ConductorProperties::style);
+	take(m_dash_size,            &ConductorProperties::m_dash_size);
+	take(m_dash_pattern,         &ConductorProperties::m_dash_pattern);
+	take(cond_size,              &ConductorProperties::cond_size);
+}
+
+/**
+	@brief ConductorProperties::sameValuesAs
+	Whether @p other holds every field this does, the block of a global
+ overwrite excepted (@see ConductorProperties::m_block_global_overwrite)
+	@param other : the properties to compare with
+	@return true when the two agree on everything but that block
+*/
+bool ConductorProperties::sameValuesAs(const ConductorProperties &other) const
+{
+	if (m_block_global_overwrite == other.m_block_global_overwrite)
+		return *this == other;
+
+	ConductorProperties one = *this;
+	ConductorProperties two = other;
+	one.m_block_global_overwrite = false;
+	two.m_block_global_overwrite = false;
+	return one == two;
+}
+
+/**
+	@brief ConductorProperties::withoutBlock
+	@return these properties without the block of a global overwrite
+*/
+ConductorProperties ConductorProperties::withoutBlock() const
+{
+	ConductorProperties properties = *this;
+	properties.m_block_global_overwrite = false;
+	return properties;
+}
+
+/**
 	@brief ConductorProperties::defaultProperties
 	@return the default properties stored in the setting file
 */
@@ -771,16 +1210,21 @@ bool ConductorProperties::operator==(const ConductorProperties &other) const
 		other.m_bicolor == m_bicolor &&\
 		other.m_color_2 == m_color_2 &&\
 		other.m_dash_size == m_dash_size &&\
+		other.m_dash_pattern == m_dash_pattern &&\
 		other.style == style &&\
 		other.text == text &&\
 		other.text_color == text_color &&\
 		other.m_formula == m_formula &&\
 		other.m_cable == m_cable &&\
+		other.m_cable_uuid == m_cable_uuid &&\
+		other.m_cable_slot == m_cable_slot &&\
 		other.m_bus == m_bus &&\
 		other.m_function == m_function &&\
+		other.m_potential_type == m_potential_type &&\
 		other.m_tension_protocol == m_tension_protocol &&\
 		other.m_wire_color == m_wire_color && \
 		other.m_wire_section == m_wire_section && \
+		other.m_conductor_type == m_conductor_type && \
 		other.m_show_text == m_show_text &&\
 		other.text_size == text_size &&\
 		other.cond_size == cond_size &&\
@@ -789,7 +1233,12 @@ bool ConductorProperties::operator==(const ConductorProperties &other) const
 		other.singleLineProperties == singleLineProperties &&\
 		other.m_one_text_per_folio == m_one_text_per_folio &&\
 		other.m_horizontal_alignment == m_horizontal_alignment &&\
-		other.m_vertical_alignment == m_vertical_alignment
+		other.m_vertical_alignment == m_vertical_alignment &&\
+		other.m_definition_mark == m_definition_mark &&\
+		other.m_definition_mark_at == m_definition_mark_at &&\
+		other.m_definition_mark_hides_text == m_definition_mark_hides_text &&\
+		other.m_end_labels == m_end_labels &&\
+		other.m_block_global_overwrite == m_block_global_overwrite
 	);
 }
 

@@ -16,7 +16,8 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "openelmtcommand.h"
-#include "../elementscene.h"
+#include <editor/elementscene.h>
+#include <editor/graphicspart/partterminal.h>
 
 #include <QDomDocument>
 #include <QObject>
@@ -28,7 +29,7 @@ OpenElmtCommand::OpenElmtCommand(const QDomDocument &document,
 	m_document{document.cloneNode().toDocument()},
 	m_scene{scene}
 {
-	setText(QObject::tr("Ouvrir un element"));
+	setText(QObject::tr("Open an item"));
 }
 
 OpenElmtCommand::~OpenElmtCommand()
@@ -52,6 +53,15 @@ void OpenElmtCommand::redo()
 	if (m_first_redo)
 	{
 		m_scene->fromXml(m_document, QPointF(), true, &m_graphics_item);
+			//The terminals are added to an element that may already hold
+			//the same ones -- importing the same symbol twice, or two old
+			//symbols whose terminals get the same derived uuid -- so they
+			//get new uuids, as a paste gives them (PastePartsCommand).
+		for (QGraphicsItem *qgi : std::as_const(m_graphics_item)) {
+			if (qgi->type() == PartTerminal::Type) {
+				static_cast<PartTerminal *>(qgi)->setNewUuid();
+			}
+		}
 		m_scene->qgiManager().manage(m_graphics_item);
 		m_first_redo = false;
 

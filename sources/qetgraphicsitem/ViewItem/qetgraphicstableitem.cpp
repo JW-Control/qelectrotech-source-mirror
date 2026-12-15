@@ -16,13 +16,17 @@
 	along with QElectroTech. If not, see <http://www.gnu.org/licenses/>.
 */
 #include "qetgraphicstableitem.h"
-#include "../../qetproject.h"
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../../createdxf.h"
-#include "../../diagram.h"
-#include "../../elementprovider.h"
-#include "../../qetxml.h"
-#include "../../utils/qetutils.h"
+#include <shownkinds.h>
+#include <qetproject.h>
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <cablelist/cablelistmodel.h>
+#include <terminallist/terminallistmodel.h>
+#include <createdxf.h>
+#include <diagram.h>
+#include <elementprovider.h>
+#include <qetmessagebox.h>
+#include <qetxml.h>
+#include <utils/qetutils.h>
 #include "projectdbmodel.h"
 #include "qetgraphicsheaderitem.h"
 
@@ -34,6 +38,8 @@
 
 static int no_model_height = 20;
 static int no_model_width = 40;
+
+bool QetGraphicsTableItem::s_build_in_progress = false;
 
 /**
 	@brief QetGraphicsTableItem::adjustTableToFolio
@@ -113,13 +119,13 @@ void QetGraphicsTableItem::checkInsufficientRowsCount(
 
 		QString text;
 		if (several_table) {
-			text = tr("Les information à afficher sont supérieurs à la quantité maximal pouvant être affiché par les tableaux.\n"
-					  "Veuillez ajouter un nouveau tableau ou regler les tableaux existant afin d'afficher l'integralité des informations.");
+			text = tr("The information to be displayed is greater than the maximum quantity that can be displayed by the tables.\n"
+					  "Please add a new table or adjust the existing tables to show all information.");
 		} else {
-			text = tr("Les information à afficher sont supérieurs à la quantité maximal pouvant être affiché par le tableau.\n"
-					  "Veuillez ajouter un nouveau tableau ou regler le tableau existant afin d'afficher l'integralité des informations.");
+			text = tr("The information to be displayed is greater than the maximum quantity that can be displayed by the table.\n"
+					  "Please add a new table or adjust the existing table to display all information.");
 		}
-		QMessageBox::information(parent, tr("Limitation de tableau"), text);
+		QET::QetMessageBox::information(parent, tr("Table limitation"), text);
 	}
 
 }
@@ -132,6 +138,7 @@ void QetGraphicsTableItem::checkInsufficientRowsCount(
 QetGraphicsTableItem::QetGraphicsTableItem(QGraphicsItem *parent) :
 	QetGraphicsItem(parent)
 {
+	ShownKinds::tag(this, ShownKinds::Tables);
 	setFlag(QGraphicsItem::ItemIsMovable, true);
 	setFlag(QGraphicsItem::ItemIsSelectable, true);
 	setAcceptHoverEvents(true);
@@ -152,6 +159,8 @@ QetGraphicsTableItem::QetGraphicsTableItem(QGraphicsItem *parent) :
 	{
 		m_header_item->setPos(0, 0-m_header_item->rect().height());
 	});
+	connect(m_header_item, &QetGraphicsHeaderItem::sectionResized,
+		this, &QetGraphicsTableItem::changed);
 		//Init the size of table without a model
 	setModel();
 }
@@ -202,6 +211,24 @@ void QetGraphicsTableItem::setModel(QAbstractItemModel *model)
 
 	if (m_next_table) {
 		m_next_table->setModel(m_model);
+	}
+	tellModelItsFolio();
+	emit changed();
+}
+
+/**
+	@brief QetGraphicsTableItem::tellModelItsFolio
+	The head table of a chain tells its model which folio it is on, for
+	a query that reads its own folio (a revision table showing only that
+	folio's revisions, #2069). Its next tables share the model.
+*/
+void QetGraphicsTableItem::tellModelItsFolio()
+{
+	if (previousTable() || !diagram()) {
+		return;
+	}
+	if (auto *db_model = qobject_cast<ProjectDBModel *>(m_model.data())) {
+		db_model->setFolio(diagram()->uuid().toString());
 	}
 }
 
@@ -316,8 +343,8 @@ void QetGraphicsTableItem::paint(
 							Qt::TextAlignmentRole
 							).toInt()
 						| Qt::AlignVCenter,
-						m_model->index(index_row, j)
-						.data().toString());
+						ProjectDBModel::shownText(m_model, m_model->index(index_row, j)
+						.data().toString()));
 		}
 	}
 
@@ -346,6 +373,7 @@ void QetGraphicsTableItem::setSize(const QSize &size)
 	m_current_size = new_size;
 	adjustColumnsWidth();
 	setUpBoundingRect();
+	emit changed();
 }
 
 /**
@@ -404,6 +432,7 @@ void QetGraphicsTableItem::setDisplayNRow(const int &number)
 	setToMinimumHeight();
 	if (m_next_table)
 		m_next_table->previousTableDisplayRowChanged();
+	emit changed();
 }
 
 /**
@@ -445,10 +474,20 @@ void QetGraphicsTableItem::setPreviousTable(QetGraphicsTableItem *table)
 		m_previous_table->setNextTable(this);
 		setModel(m_previous_table->m_model);
 	}
-	else //Copie the model of old previous table
+	else if (old_previous_table->model()) //Copie the model of old previous table
 	{
-		setModel(new ProjectDBModel(*static_cast<ProjectDBModel *>(old_previous_table->model())));
+		auto *old_model = old_previous_table ? old_previous_table->model() : nullptr;
+		if (auto *db_model = dynamic_cast<ProjectDBModel *>(old_model)) {
+			setModel(new ProjectDBModel(*db_model));
+		}
+		else if (auto *cable_model = dynamic_cast<CableListModel *>(old_model)) {
+			setModel(new CableListModel(*cable_model));
+		}
+		else if (auto *terminal_model = dynamic_cast<TerminalListModel *>(old_model)) {
+			setModel(new TerminalListModel(*terminal_model));
+		}
 	}
+	emit changed();
 
 	if (old_previous_table &&
 		old_previous_table->nextTable() == this) {
@@ -486,6 +525,7 @@ void QetGraphicsTableItem::setNextTable(QetGraphicsTableItem *table)
 void QetGraphicsTableItem::setTableName(const QString &name)
 {
 	m_name = name;
+	emit changed();
 }
 
 QString QetGraphicsTableItem::tableName() const
@@ -555,13 +595,32 @@ void QetGraphicsTableItem::initLink()
 {
 	if (!m_pending_previous_table_uuid.isNull())
 	{
-		ElementProvider provider_(this->diagram()->project());
-		if (auto previous_table = provider_.tableFromUuid(m_pending_previous_table_uuid)) {
+			//The built folios only: a previous table on a folio not built
+			//yet (lazy folios) is linked when that folio is
+		QETProject *project = this->diagram()->project();
+		ElementProvider provider_(project->builtFolios());
+		auto previous_table = provider_.tableFromUuid(m_pending_previous_table_uuid);
+		if (previous_table) {
 			setPreviousTable(previous_table);
 		}
-		m_pending_previous_table_uuid = QUuid(); //Set to null in case initLink is called again
+		if (previous_table || !project->unloadedFolioCount()) {
+			m_pending_previous_table_uuid = QUuid(); //Set to null in case initLink is called again
+		}
 	}
 	setSize(m_pending_size);
+}
+
+/**
+	@brief QetGraphicsTableItem::previousTableUuid
+	@return the uuid of the table before this one in its chain, linked or
+	still waiting for its folio to be built (lazy folios); null if none
+*/
+QUuid QetGraphicsTableItem::previousTableUuid() const
+{
+	if (m_previous_table) {
+		return m_previous_table->uuid();
+	}
+	return m_pending_previous_table_uuid;
 }
 
 /**
@@ -593,19 +652,38 @@ QDomElement QetGraphicsTableItem::toXml(QDomDocument &dom_document) const
 		//Add the header xml
 	dom_table.appendChild(m_header_item->toXml(dom_document));
 
-		//Add previous table, the model is save by the previous table
-	if (m_previous_table)
+		//Add previous table, the model is save by the previous table.
+		//A folio deleted with undo still possible keeps its tables in the
+		//chain, but it is not saved: name the nearest previous table that
+		//is, or save the model if none is.
+	const auto project_ = diagram() ? diagram()->project() : nullptr;
+	auto in_project = [project_](const QetGraphicsTableItem *table) {
+		return project_ && table->diagram()
+				&& project_->folios().contains(table->diagram());
+	};
+	QetGraphicsTableItem *previous_ = m_previous_table;
+	while (previous_ && !in_project(previous_)) {
+		previous_ = previous_->previousTable();
+	}
+	if (previous_)
 	{
 		auto dom_previous_table = dom_document.createElement("previous_table");
-		dom_previous_table.setAttribute("uuid", m_previous_table->m_uuid.toString());
+		dom_previous_table.setAttribute("uuid", previous_->m_uuid.toString());
 		dom_table.appendChild(dom_previous_table);
 	}
 	else if (m_model) //There is not a previous table, we need to save the model
 	{
 			//Add model
 		auto dom_model = dom_document.createElement("model");
-		auto project_db_model = static_cast<ProjectDBModel *>(m_model.data());
-		dom_model.appendChild(project_db_model->toXml(dom_document));
+		if (auto project_db_model = dynamic_cast<ProjectDBModel *>(m_model.data())) {
+			dom_model.appendChild(project_db_model->toXml(dom_document));
+		}
+		else if (auto cable_model = dynamic_cast<CableListModel *>(m_model.data())) {
+			dom_model.appendChild(cable_model->toXml(dom_document));
+		}
+		else if (auto terminal_model = dynamic_cast<TerminalListModel *>(m_model.data())) {
+			dom_model.appendChild(terminal_model->toXml(dom_document));
+		}
 		dom_table.appendChild(dom_model);
 
 	}
@@ -657,22 +735,52 @@ void QetGraphicsTableItem::fromXml(const QDomElement &dom_element)
 	}
 	else if (this->diagram()) //The table haven't got a previous table, so there should be a model save to xml
 	{
-		//Get table
-		auto model_ = new ProjectDBModel(
-					this->diagram()->project(),
-					this->diagram()->project());
-		model_->fromXml(
-					dom_element
-					.firstChildElement("model")
-					.firstChildElement(
-						ProjectDBModel::xmlTagName()));
-		this->setModel(model_);
+			//Get table: which model wrote itself in there decides which
+			//class reads it back -- a cable list is not a database query
+		auto model_element = dom_element.firstChildElement("model");
+		auto project_model_element = model_element.firstChildElement(
+					ProjectDBModel::xmlTagName());
+		auto cable_model_element = model_element.firstChildElement(
+					CableListModel::xmlTagName());
+		auto terminal_model_element = model_element.firstChildElement(
+					TerminalListModel::xmlTagName());
+
+		if (!cable_model_element.isNull())
+		{
+			auto model_ = new CableListModel(
+						this->diagram()->project(),
+						this->diagram()->project());
+			model_->fromXml(cable_model_element);
+			this->setModel(model_);
+		}
+		else if (!terminal_model_element.isNull())
+		{
+			auto model_ = new TerminalListModel(
+						this->diagram()->project(),
+						this->diagram()->project());
+			model_->fromXml(terminal_model_element);
+			this->setModel(model_);
+		}
+		else
+		{
+			auto model_ = new ProjectDBModel(
+						this->diagram()->project(),
+						this->diagram()->project());
+			model_->fromXml(project_model_element);
+			this->setModel(model_);
+		}
 	}
 
 	//Restore the header from xml
 	m_header_item->fromXml(
 				dom_element.firstChildElement(
 					QetGraphicsHeaderItem::xmlTagName()));
+		//The model set above took the default header's minimum widths:
+		//take the restored header's, or the columns are sized from one and
+		//the table's width from the other, and the table grows past the
+		//width it was saved with
+	setUpColumnAndRowMinimumSize();
+	emit changed();
 }
 
 /**
@@ -753,7 +861,9 @@ bool QetGraphicsTableItem::toDXF(const QString &filepath)
 
 			Createdxf::drawTextAligned(
 						filepath,
-						m_model->index(index_row, j).data().toString(),
+						ProjectDBModel::shownText(
+							m_model,
+							m_model->index(index_row, j).data().toString()),
 						x,y,h1,0,0,0,valign,x,0,0);
 		}
 	}
@@ -837,6 +947,7 @@ QVariant QetGraphicsTableItem::itemChange(
 		if (!scene() && m_handler_item.scene()) {
 			m_handler_item.scene()->removeItem(&m_handler_item);
 		}
+		tellModelItsFolio();
 	}
 
 	return QetGraphicsItem::itemChange(change, value);
@@ -852,9 +963,36 @@ void QetGraphicsTableItem::modelReseted()
 
 	if (!previousTable()) //this is the head table
 	{
+			//While a chain of tables is being made, its rows are
+			//worked out one signal at a time and every table added
+			//would ask about a chain which is not finished yet: the
+			//check waits for the build to end and is made once there
+		if (s_build_in_progress) {
+			return;
+		}
 		checkInsufficientRowsCount(this);
 		removeUselessNextTable();
 	}
+}
+
+/**
+ * @brief QetGraphicsTableItem::setBuildInProgress
+ * Tell the tables that a chain of them is being made, so that the
+ * check for rows which do not fit waits for it to end.
+ * @param in_progress true while the chain is being made
+ */
+void QetGraphicsTableItem::setBuildInProgress(bool in_progress)
+{
+	s_build_in_progress = in_progress;
+}
+
+/**
+ * @brief QetGraphicsTableItem::buildInProgress
+ * @return true while a chain of tables is being made
+ */
+bool QetGraphicsTableItem::buildInProgress()
+{
+	return s_build_in_progress;
 }
 
 /**
@@ -871,7 +1009,13 @@ void QetGraphicsTableItem::setUpColumnAndRowMinimumSize()
 		return;
 	}
 
-	QFontMetrics metrics(m_model->data(model()->index(0,0), Qt::FontRole).value<QFont>());
+	QFont font_ = m_model->data(model()->index(0,0), Qt::FontRole).value<QFont>();
+	if (font_ != m_measured_text_font)
+	{
+		m_measured_text_font = font_;
+		m_measured_text_widths.clear();
+	}
+	QFontMetrics metrics(font_);
 	auto margin_ = QETUtils::marginsFromString(model()->index(0,0).data(Qt::UserRole+1).toString());
 		//Set the height of row;
 	m_minimum_row_height = metrics.boundingRect("HEIGHT TEST").height() + margin_.top() + margin_.bottom();
@@ -884,7 +1028,14 @@ void QetGraphicsTableItem::setUpColumnAndRowMinimumSize()
 		for(auto col= 0 ; col<m_model->columnCount() ; ++col)
 		{
 			auto index = m_model->index(row, col);
-			auto width = metrics.boundingRect(index.data().toString()).width();
+			const QString text = index.data().toString();
+			int width;
+			if (m_measured_text_widths.contains(text)) {
+				width = m_measured_text_widths.value(text);
+			} else {
+				width = metrics.boundingRect(text).width();
+				m_measured_text_widths.insert(text, width);
+			}
 			m_minimum_column_width.replace(
 						col,
 						std::max(
@@ -964,7 +1115,7 @@ void QetGraphicsTableItem::handlerMouseReleaseEvent(
 	{
 		auto undo = new QPropertyUndoCommand(this, "size", m_old_size, size());
 		undo->setAnimated();
-		undo->setText(tr("Modifier la géometrie d'un tableau"));
+		undo->setText(tr("Modify the geometry of a table"));
 		diagram()->undoStack().push(undo);
 	}
 }
@@ -1038,6 +1189,7 @@ void QetGraphicsTableItem::dataChanged(
 	setUpColumnAndRowMinimumSize();
 	adjustSize();
 	update();
+	emit changed();
 }
 
 /**

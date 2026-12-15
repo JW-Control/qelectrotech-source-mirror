@@ -19,6 +19,7 @@
 #define ELEMENTTEXTITEMGROUP_H
 
 #include <QGraphicsItemGroup>
+#include <QHash>
 #include <QObject>
 #include <QDomElement>
 
@@ -101,25 +102,36 @@ class ElementTextItemGroup : public QObject, public  QGraphicsItemGroup
 		void keyPressEvent(QKeyEvent *event) override;
 		void hoverEnterEvent(QGraphicsSceneHoverEvent *event) override;
 		void hoverLeaveEvent(QGraphicsSceneHoverEvent *event) override;
+		QVariant itemChange(GraphicsItemChange change,
+				    const QVariant &value) override;
 		
 	private:
 		void updateXref();
-		void adjustSlaveXrefPos();
+		void adjustSlaveXrefPos(int slave_offset = 0);
 		void autoPos();
 
 	private:
 		Qt::Alignment m_alignment = Qt::AlignJustify;
 		QString m_name;
+		bool m_move_parent = false;
 		bool m_first_move = true,
 		m_hold_to_bottom_of_page = false,
 		m_block_alignment_update = false,
 		m_frame = false;
 		QPointF m_initial_position;
 		int m_vertical_adjustment = 0;
+			/// The width of each text at the last layout, to find the point
+			/// the group is aligned on at the next one
+		QHash<DynamicElementTextItem *, qreal> m_layout_widths;
+		Qt::Alignment m_layout_alignment = Qt::AlignLeft;
+		qreal anchorX(qreal width) const;
+		bool layoutAnchor(QPointF *anchor) const;
+		void rememberLayout();
 		CrossRefItem *m_Xref_item = nullptr;
 		Element *m_parent_element = nullptr;
 		QList<QMetaObject::Connection> m_update_slave_Xref_connection;
 		QGraphicsTextItem *m_slave_Xref_item = nullptr;
+		QMetaObject::Connection m_project_xref_connection;
 		QMetaObject::Connection m_XrefChanged_timer,
 		m_linked_changed_timer;
 };

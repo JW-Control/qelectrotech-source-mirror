@@ -17,11 +17,13 @@
 */
 #include "qgraphicsitemutility.h"
 
-#include "../diagram.h"
+#include <diagram.h>
 #include "element.h"
+#include "../palettegraphicsview.h"
 
 #include <QDebug>
 #include <QGraphicsItem>
+#include <QSettings>
 
 namespace QGIUtility
 {
@@ -75,6 +77,9 @@ bool centerToBottomDiagram (QGraphicsItem *item_to_center, Element *element_to_f
 	
 	item_to_center -> setPos(0,0);	  //Due to a weird behavior or bug, before setting the new position and rotation,
 	item_to_center -> setRotation(0); //we must set the position and rotation to 0.
+		//Same for the mirror that keeps it readable on a mirrored element,
+		//given back below
+	item_to_center -> resetTransform();
 	
 	item_to_center->setPos(item_to_center->mapFromScene(point));
 	
@@ -87,21 +92,74 @@ bool centerToBottomDiagram (QGraphicsItem *item_to_center, Element *element_to_f
 	if(rot != 0) {
 		item_to_center->setRotation(item_to_center->rotation() - rot);
 	}
+	element_to_follow->keepReadable(item_to_center);
+
+		//On a mirrored element the item's box extends from its pos() the
+		//mirrored way, so it is not where the lines above meant. Put it
+		//there: centred on the element, its top at the same height.
+	if (element_to_follow->isMirrored() && item_to_center->parentItem())
+	{
+		const QRectF placed = item_to_center->sceneBoundingRect();
+		const QPointF wanted(
+					element_to_follow->sceneBoundingRect().center().x()
+					- placed.width() / 2,
+					border.bottom() - item_to_center->boundingRect().height() - offset);
+		QGraphicsItem *parent = item_to_center->parentItem();
+		item_to_center->setPos(parent->mapFromScene(
+								   parent->mapToScene(item_to_center->pos())
+								   + wanted - placed.topLeft()));
+	}
 
 	return true;
 }
 
+namespace {
+	int s_strong_selection = -1;
+	const QString strong_selection_key = QStringLiteral("diagrameditor/strong_selection_frame");
+}
+
+bool strongSelection()
+{
+	if (s_strong_selection < 0)
+		s_strong_selection = QSettings().value(strong_selection_key, false).toBool() ? 1 : 0;
+	return s_strong_selection == 1;
+}
+
+void setStrongSelection(bool strong)
+{
+	s_strong_selection = strong ? 1 : 0;
+	QSettings().setValue(strong_selection_key, strong);
+}
+
 void drawBoundingRectSelection(QGraphicsItem *item, QPainter *painter)
 {
-	painter->save();
-	QPen t;
-	t.setColor(Qt::gray);
-	t.setStyle(Qt::DashDotLine);
-	t.setCosmetic(true);
+	const bool strong = item->isSelected() && strongSelection();
+	const int radius = selectionFrameRadius();
+	if (!PaletteGraphicsView::deferSelectionFrame(painter, item->boundingRect(), strong, radius))
+		PaletteGraphicsView::drawSelectionFrame(painter, item->boundingRect(), strong, false, radius);
+}
 
-	painter->setPen(t);
-	painter->drawRoundedRect(item->boundingRect(),10,10);
-	painter->restore();
+namespace {
+int s_frame_radius = -1;
+}
+
+/**
+	@brief selectionFrameRadius
+	@return the corner radius of the frame drawn around a selected or
+	highlighted symbol, 0 to 10; the setting
+	"diagrameditor/selection_frame_radius", 10 when it is not set
+*/
+int selectionFrameRadius()
+{
+	if (s_frame_radius < 0)
+		s_frame_radius = qBound(0, QSettings().value(QStringLiteral("diagrameditor/selection_frame_radius"), 10).toInt(), 10);
+	return s_frame_radius;
+}
+
+void setSelectionFrameRadius(int radius)
+{
+	s_frame_radius = qBound(0, radius, 10);
+	QSettings().setValue(QStringLiteral("diagrameditor/selection_frame_radius"), s_frame_radius);
 }
 
 }

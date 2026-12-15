@@ -12,6 +12,8 @@ QetShapItem         + 1008
 crossRefItem        + 1009
 DynamiqueElementTextItem  + 1010
 TerminalStripItem   +1011
+CablePart           +1012
+BridgePart          +1013
 ElementPrimitiveDecorator + 2200
 
 ###ELEMENT EDITOR###
@@ -24,6 +26,7 @@ part text       + 1107
 part text field + 1108
 part rectangle  + 1109
 part dynamic text field + 1110
+part image      + 1111
 
 ###QetGraphicsHandlerItem###
 QetGraphicsHandlerItem + 1200

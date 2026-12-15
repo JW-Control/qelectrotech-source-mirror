@@ -16,7 +16,7 @@
 		along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "elementdata.h"
-#include "../qetxml.h"
+#include <qetxml.h>
 #include <QDebug>
 
 void ElementData::toSettings(QSettings &settings, const QString prefix) const {
@@ -50,11 +50,23 @@ bool ElementData::fromXml(const QDomElement &xml_element)
 		}
 
 	m_type = typeFromString(xml_element.attribute(QStringLiteral("link_type"), QStringLiteral("simple")));
+	m_default_layer = xml_element.attribute(QStringLiteral("default_layer")).trimmed();
 
 	kindInfoFromXml(xml_element);
 	m_informations.fromXml(xml_element.firstChildElement(QStringLiteral("elementInformations")),
 						   QStringLiteral("elementInformation"));
 	m_names_list.fromXml(xml_element);
+
+	m_custom_info_keys.clear();
+	const auto xml_custom = xml_element.firstChildElement(QStringLiteral("customInformations"));
+	for (auto xml_key = xml_custom.firstChildElement(QStringLiteral("customInformation"));
+		 !xml_key.isNull();
+		 xml_key = xml_key.nextSiblingElement(QStringLiteral("customInformation")))
+	{
+		const QString key = xml_key.attribute(QStringLiteral("name"));
+		if (DiagramContext::isKeyAcceptable(key) && !m_custom_info_keys.contains(key))
+			m_custom_info_keys << key;
+	}
 
 	auto xml_draw_info = xml_element.firstChildElement(QStringLiteral("informations"));
 	if(xml_draw_info.tagName() == QLatin1String("informations")) {
@@ -62,6 +74,39 @@ bool ElementData::fromXml(const QDomElement &xml_element)
 	}
 
 	return true;
+}
+
+/**
+	@brief ElementData::customInfoToXml
+	@return the custom properties this symbol defines, as
+	<customInformations><customInformation name="address_a"/>...
+	A version that does not know them ignores them.
+*/
+QDomElement ElementData::customInfoToXml(QDomDocument &document) const
+{
+	auto xml_custom = document.createElement(QStringLiteral("customInformations"));
+	for (const QString &key : m_custom_info_keys)
+	{
+		auto xml_key = document.createElement(QStringLiteral("customInformation"));
+		xml_key.setAttribute(QStringLiteral("name"), key);
+		xml_custom.appendChild(xml_key);
+	}
+	return xml_custom;
+}
+
+/**
+	@brief ElementData::withCustomInfo
+	@return @p informations with every custom property this symbol
+	defines and @p informations does not hold added, empty: a placed
+	copy shows them before they are filled in. An empty value is never
+	saved, so nothing reaches the file.
+*/
+DiagramContext ElementData::withCustomInfo(DiagramContext informations) const
+{
+	for (const QString &key : m_custom_info_keys)
+		if (!informations.contains(key))
+			informations.addValue(key, QString());
+	return informations;
 }
 
 QDomElement ElementData::kindInfoToXml(QDomDocument &document)
@@ -262,6 +307,23 @@ QDomElement ElementData::kindInfoToXml(QDomDocument &document)
 		auto func_txt = document.createTextNode(terminalFunctionToString(m_terminal_function));
 		xml_func.appendChild(func_txt);
 		returned_elmt.appendChild(xml_func);
+
+			//form, only when there is one: a symbol without a form
+			//saves as it always did
+		if (m_terminal_form != ElementData::TFormNone) {
+			auto xml_form = document.createElement(QStringLiteral("kindInformation"));
+			xml_form.setAttribute(QStringLiteral("name"), QStringLiteral("form"));
+			auto form_txt = document.createTextNode(terminalFormToString(m_terminal_form));
+			xml_form.appendChild(form_txt);
+			returned_elmt.appendChild(xml_form);
+		}
+	}
+
+	for (const auto &other : std::as_const(m_other_kind_informations)) {
+		auto xml_other = document.createElement(QStringLiteral("kindInformation"));
+		xml_other.setAttribute(QStringLiteral("name"), other.first);
+		xml_other.appendChild(document.createTextNode(other.second));
+		returned_elmt.appendChild(xml_other);
 	}
 
 	return returned_elmt;
@@ -378,6 +440,57 @@ QDomElement ElementData::plcMasterDataToXml(QDomDocument &document) const
 	xml_plc.appendChild(xml_ios);
 
 	return xml_plc;
+}
+
+/**
+ * @brief ElementData::xrefDisplayToXml
+ * Serialize this master's own cross reference display. The element is null
+ * when there is none, so nothing is written.
+ */
+QDomElement ElementData::xrefDisplayToXml(QDomDocument &document) const
+{
+	if (!m_xref_display.enabled)
+		return QDomElement();
+
+	static const QStringList positions{QStringLiteral("label"), QStringLiteral("symbol"),
+									   QStringLiteral("footer"), QStringLiteral("manual")};
+	auto xml = document.createElement(QStringLiteral("xrefDisplay"));
+	xml.setAttribute(QStringLiteral("appearance"),
+					 m_xref_display.contacts ? QStringLiteral("contacts") : QStringLiteral("cross"));
+	xml.setAttribute(QStringLiteral("position"), positions.value(m_xref_display.position));
+	xml.setAttribute(QStringLiteral("width"), QString::number(m_xref_display.width));
+	xml.setAttribute(QStringLiteral("gap"), QString::number(m_xref_display.gap));
+	xml.setAttribute(QStringLiteral("x"), QString::number(m_xref_display.manual.x()));
+	xml.setAttribute(QStringLiteral("y"), QString::number(m_xref_display.manual.y()));
+	xml.setAttribute(QStringLiteral("show_unlinked"), QETXML::boolToString(m_xref_display.showUnlinked));
+	return xml;
+}
+
+/**
+ * @brief ElementData::xrefDisplayFromXml
+ * Read what xrefDisplayToXml() wrote. A null element, or a value out of
+ * range, leaves the display to the project's setting.
+ */
+void ElementData::xrefDisplayFromXml(const QDomElement &xml_display)
+{
+	m_xref_display = XRefDisplay();
+	if (xml_display.isNull())
+		return;
+
+	const int position = QStringList{QStringLiteral("label"), QStringLiteral("symbol"),
+									 QStringLiteral("footer"), QStringLiteral("manual")}
+			.indexOf(xml_display.attribute(QStringLiteral("position")));
+	if (position < 0)
+		return;
+
+	m_xref_display.enabled = true;
+	m_xref_display.contacts = xml_display.attribute(QStringLiteral("appearance")) == QLatin1String("contacts");
+	m_xref_display.position = static_cast<XRefDisplay::Position>(position);
+	m_xref_display.width = qBound(0.1, xml_display.attribute(QStringLiteral("width"), QStringLiteral("0.5")).toDouble(), 10.0);
+	m_xref_display.gap = qBound(0.0, xml_display.attribute(QStringLiteral("gap"), QStringLiteral("10")).toDouble(), 500.0);
+	m_xref_display.manual = QPointF(xml_display.attribute(QStringLiteral("x")).toDouble(),
+									xml_display.attribute(QStringLiteral("y")).toDouble());
+	m_xref_display.showUnlinked = QETXML::boolFromString(xml_display.attribute(QStringLiteral("show_unlinked")), false);
 }
 
 /**
@@ -499,6 +612,42 @@ ElementData::TerminalType ElementData::terminalType() const
 }
 
 /**
+ * @brief ElementData::setTerminalForm
+ * Override the terminal form by \p t_form
+ * @param t_form
+ */
+void ElementData::setTerminalForm(ElementData::TerminalForm t_form)
+{
+	if (t_form == m_terminal_form) {
+		m_terminal_form_is_override = false;
+	} else {
+		m_override_terminal_form = t_form;
+		m_terminal_form_is_override = true;
+	}
+}
+
+/**
+ * @brief ElementData::terminalForm
+ * @return the terminal form, or the overrided one if set
+ */
+ElementData::TerminalForm ElementData::terminalForm() const
+{
+	return m_terminal_form_is_override ?
+				m_override_terminal_form :
+				m_terminal_form;
+}
+
+/**
+ * @brief ElementData::terminalFormIsOverrided
+ * @return true if the form of the terminal differs from the one of
+ * the symbol it comes from
+ */
+bool ElementData::terminalFormIsOverrided() const
+{
+	return m_terminal_form_is_override;
+}
+
+/**
  * @brief ElementData::setTerminalFunction
  * Override the terminal function by \p t_function
  * @param t_function
@@ -558,6 +707,7 @@ bool ElementData::terminalPropertiesIsOverrided() const
 {
 	if (m_terminal_type_is_override
 		|| m_terminal_function_is_override
+		|| m_terminal_form_is_override
 		|| m_terminal_led_is_override) {
 		return true;
 	}
@@ -568,6 +718,12 @@ bool ElementData::terminalPropertiesIsOverrided() const
 bool ElementData::operator==(const ElementData &data) const
 {
 	if (data.m_type != m_type) {
+		return false;
+	}
+	if (data.m_other_kind_informations != m_other_kind_informations) {
+		return false;
+	}
+	if (data.m_custom_info_keys != m_custom_info_keys) {
 		return false;
 	}
 
@@ -589,6 +745,9 @@ bool ElementData::operator==(const ElementData &data) const
 				return false;
 			}
 		}
+		if (data.m_xref_display != m_xref_display) {
+			return false;
+		}
 	}
 	else if (data.m_type == ElementData::Slave) {
 		if (data.m_slave_state   != m_slave_state ||
@@ -608,6 +767,19 @@ bool ElementData::operator==(const ElementData &data) const
 				return false;
 			}
 		} else if (data.m_terminal_type != m_terminal_type) {
+			return false;
+		}
+
+			//Check terminal form or overrided terminal form
+		if (data.m_terminal_form_is_override != m_terminal_form_is_override) {
+			return false;
+		}
+
+		if (m_terminal_form_is_override) {
+			if (data.m_override_terminal_form != m_override_terminal_form) {
+				return false;
+			}
+		} else if (data.m_terminal_form != m_terminal_form) {
 			return false;
 		}
 
@@ -649,6 +821,10 @@ bool ElementData::operator==(const ElementData &data) const
 		return false;
 	}
 
+	if (data.m_default_layer != m_default_layer) {
+		return false;
+	}
+
 	return true;
 }
 
@@ -679,6 +855,8 @@ QString ElementData::typeToString(ElementData::Type type)
 			return  QStringLiteral("thumbnail");
 		case ElementData::ConductorDefinition:
 			return QStringLiteral("conductor_definition");
+		case ElementData::Junction:
+			return QStringLiteral("junction");
 		default:
 			qDebug() << "ElementData::typeToString : type don't exist"
 					 << "return failsafe value 'simple'";
@@ -704,6 +882,8 @@ ElementData::Type ElementData::typeFromString(const QString &string)
 		return ElementData::Thumbnail;
 	} else if (string == QLatin1String("conductor_definition")) {
 		return ElementData::ConductorDefinition;
+	} else if (string == QLatin1String("junction")) {
+		return ElementData::Junction;
 	}
 
 		//Return simple if nothing match
@@ -711,6 +891,33 @@ ElementData::Type ElementData::typeFromString(const QString &string)
 			 << string
 			 << " don't exist, return failsafe value 'simple";
 	return ElementData::Simple;
+}
+
+/**
+	@brief ElementData::takesSchemeNumber
+	Whether an element of this kind is given a number by an element
+	numbering scheme.
+	A slave or a report takes its name from the element it is linked to,
+	and a conductor definition labels a wire rather than naming an item of
+	the drawing: numbering one of them would give a wire label a BMK and
+	advance a scheme's counter for nothing. A junction is a purely visual
+	connection point on a wire, never built in the cabinet, so a number on
+	it would name nothing (#1500).
+	@param type the kind of element
+	@return true when the element numbering schemes apply to this kind
+*/
+bool ElementData::takesSchemeNumber(const ElementData::Type type)
+{
+	if (type == ElementData::Slave) {
+		return false;
+	}
+	if (type & ElementData::AllReport) {
+		return false;
+	}
+	if (type == ElementData::Junction) {
+		return false;
+	}
+	return type != ElementData::ConductorDefinition;
 }
 
 QString ElementData::masterTypeToString() const {
@@ -840,6 +1047,16 @@ QString ElementData::terminalTypeToString(ElementData::TerminalType type)
 			return QStringLiteral("diode");
 		case ElementData::TTGround:
 			return QStringLiteral("ground");
+		case ElementData::TTAntiParallelDiodes:
+			return QStringLiteral("antiparallel_diodes");
+		case ElementData::TTResistor:
+			return QStringLiteral("resistor");
+		case ElementData::TTVaristor:
+			return QStringLiteral("varistor");
+		case ElementData::TTTestSocket:
+			return QStringLiteral("test_socket");
+		case ElementData::TTDiodeReversed:
+			return QStringLiteral("diode_reversed");
 	}
 	return QStringLiteral("generic");
 }
@@ -856,6 +1073,16 @@ ElementData::TerminalType ElementData::terminalTypeFromString(const QString &str
 		return ElementData::TTDiode;
 	} else if (string == QLatin1String("ground")) {
 		return ElementData::TTGround;
+	} else if (string == QLatin1String("antiparallel_diodes")) {
+		return ElementData::TTAntiParallelDiodes;
+	} else if (string == QLatin1String("resistor")) {
+		return ElementData::TTResistor;
+	} else if (string == QLatin1String("varistor")) {
+		return ElementData::TTVaristor;
+	} else if (string == QLatin1String("test_socket")) {
+		return ElementData::TTTestSocket;
+	} else if (string == QLatin1String("diode_reversed")) {
+		return ElementData::TTDiodeReversed;
 	}
 
 	qDebug() << "ElementData::terminalTypeFromString : string : "
@@ -868,17 +1095,105 @@ QString ElementData::translatedTerminalType(ElementData::TerminalType type)
 {
 	switch (type) {
 		case ElementData::TTGeneric :
-			return QObject::tr("Générique", "generic terminal element type");
+			return QObject::tr("Generic", "generic terminal element type");
 		case ElementData::TTFuse :
-			return  QObject::tr("Fusible", "fuse terminal element type");
+			return  QObject::tr("Fuse", "fuse terminal element type");
 		case ElementData::TTSectional:
 			return QObject::tr("Sectionable", "sectional terminal element type");
 		case ElementData::TTDiode:
 			return QObject::tr("Diode", "diode terminal element type");
 		case ElementData::TTGround:
-			return QObject::tr("Terre", "ground terminal element type");
+			return QObject::tr("Ground", "ground terminal element type");
+		case ElementData::TTAntiParallelDiodes:
+			return QObject::tr("Anti-parallel diodes", "anti-parallel diodes terminal element type");
+		case ElementData::TTResistor:
+			return QObject::tr("Resistor", "resistor terminal element type");
+		case ElementData::TTVaristor:
+			return QObject::tr("Varistor", "varistor terminal element type");
+		case ElementData::TTTestSocket:
+			return QObject::tr("Test socket", "test socket terminal element type");
+		case ElementData::TTDiodeReversed:
+			return QObject::tr("Diode (reversed)", "reversed diode terminal element type");
 	}
-	return QObject::tr("Générique", "generic terminal element type");
+	return QObject::tr("Generic", "generic terminal element type");
+}
+
+QString ElementData::terminalFormToString(ElementData::TerminalForm form)
+{
+	switch (form) {
+		case ElementData::TFormNone:
+			return QStringLiteral("none");
+		case ElementData::TFormFeedThrough2:
+			return QStringLiteral("feed_through_2");
+		case ElementData::TFormFeedThrough3:
+			return QStringLiteral("feed_through_3");
+		case ElementData::TFormFeedThrough4:
+			return QStringLiteral("feed_through_4");
+		case ElementData::TFormMultiLevel:
+			return QStringLiteral("multi_level");
+		case ElementData::TFormSectionable:
+			return QStringLiteral("sectionable");
+		case ElementData::TFormFuse:
+			return QStringLiteral("fuse");
+		case ElementData::TFormBlock:
+			return QStringLiteral("block");
+		case ElementData::TFormSensorActuator:
+			return QStringLiteral("sensor_actuator");
+		case ElementData::TFormPluggable:
+			return QStringLiteral("pluggable");
+	}
+	return QStringLiteral("none");
+}
+
+ElementData::TerminalForm ElementData::terminalFormFromString(const QString &string)
+{
+	if (string == QLatin1String("feed_through_2")) {
+		return ElementData::TFormFeedThrough2;
+	} else if (string == QLatin1String("feed_through_3")) {
+		return ElementData::TFormFeedThrough3;
+	} else if (string == QLatin1String("feed_through_4")) {
+		return ElementData::TFormFeedThrough4;
+	} else if (string == QLatin1String("multi_level")) {
+		return ElementData::TFormMultiLevel;
+	} else if (string == QLatin1String("sectionable")) {
+		return ElementData::TFormSectionable;
+	} else if (string == QLatin1String("fuse")) {
+		return ElementData::TFormFuse;
+	} else if (string == QLatin1String("block")) {
+		return ElementData::TFormBlock;
+	} else if (string == QLatin1String("sensor_actuator")) {
+		return ElementData::TFormSensorActuator;
+	} else if (string == QLatin1String("pluggable")) {
+		return ElementData::TFormPluggable;
+	}
+	return ElementData::TFormNone;
+}
+
+QString ElementData::translatedTerminalForm(ElementData::TerminalForm form)
+{
+	switch (form) {
+		case ElementData::TFormNone:
+			return QObject::tr("Not specified", "no terminal form chosen");
+		case ElementData::TFormFeedThrough2:
+			return QObject::tr("2-conductor feed-through terminal", "terminal form");
+		case ElementData::TFormFeedThrough3:
+			return QObject::tr("3-conductor feed-through terminal", "terminal form");
+		case ElementData::TFormFeedThrough4:
+			return QObject::tr("4-conductor feed-through terminal", "terminal form");
+		case ElementData::TFormMultiLevel:
+			return QObject::tr("Multi-level terminal", "terminal form");
+		case ElementData::TFormSectionable:
+			return QObject::tr("Sectionable terminal", "terminal form");
+		case ElementData::TFormFuse:
+			return QObject::tr("Fuse terminal", "terminal form");
+		case ElementData::TFormBlock:
+			return QObject::tr("Terminal block", "terminal form");
+		case ElementData::TFormSensorActuator:
+			return QObject::tr("Sensor/actuator terminal", "terminal form");
+		case ElementData::TFormPluggable:
+			return QObject::tr("Pluggable terminal", "terminal form");
+	}
+	return QObject::tr("Not specified", "no terminal form chosen");
 }
 
 QString ElementData::terminalFunctionToString(ElementData::TerminalFunction function)
@@ -913,15 +1228,36 @@ ElementData::TerminalFunction ElementData::terminalFunctionFromString(const QStr
 QString ElementData::translatedTerminalFunction(ElementData::TerminalFunction function)
 {
 	switch (function) {
-		case TFGeneric : return QObject::tr("Générique", "generic terminal element function");
+		case TFGeneric : return QObject::tr("Generic", "generic terminal element function");
 		case TFPhase :   return QObject::tr("Phase", "phase terminal element function" );
-		case TFNeutral : return QObject::tr("Neutre", "neutral terminal element function");
+		case TFNeutral : return QObject::tr("Neutral", "neutral terminal element function");
 	}
-	return QObject::tr("Générique", "generic terminal element function");
+	return QObject::tr("Generic", "generic terminal element function");
 }
 
 void ElementData::kindInfoFromXml(const QDomElement &xml_element)
 {
+	m_other_kind_informations.clear();
+	{
+		auto xml_kind = xml_element.firstChildElement(QStringLiteral("kindInformations"));
+		for (const auto &dom_elmt : QETXML::findInDomElement(xml_kind, QStringLiteral("kindInformation")))
+		{
+			const QString name = dom_elmt.attribute(QStringLiteral("name"));
+			if (name.isEmpty())
+				continue;
+			bool known = false;
+			if (m_type == ElementData::Master)
+				known = name == QLatin1String("type") || name == QLatin1String("max_slaves");
+			else if (m_type == ElementData::Slave)
+				known = name == QLatin1String("type") || name == QLatin1String("state")
+					|| name == QLatin1String("number");
+			else if (m_type == ElementData::Terminal)
+				known = name == QLatin1String("type") || name == QLatin1String("function")
+					|| name == QLatin1String("form");
+			if (!known)
+				m_other_kind_informations << qMakePair(name, dom_elmt.text());
+		}
+	}
 	if (m_type == ElementData::Master ||
 		m_type == ElementData::Slave  ||
 		m_type == ElementData::Terminal)
@@ -955,6 +1291,8 @@ void ElementData::kindInfoFromXml(const QDomElement &xml_element)
 					m_terminal_type = terminalTypeFromString(dom_elmt.text());
 				} else if (name == QLatin1String("function")) {
 					m_terminal_function = terminalFunctionFromString(dom_elmt.text());
+				} else if (name == QLatin1String("form")) {
+					m_terminal_form = terminalFormFromString(dom_elmt.text());
 				}
 			}
 		}
@@ -1184,19 +1522,19 @@ QString ElementData::translatedPlcIOType(PlcIOType type)
 {
 	switch (type) {
 		case EntreeDigitale:
-			return QObject::tr("Entrée digitale");
+			return QObject::tr("Digital input");
 		case SortieDigitale:
-			return QObject::tr("Sortie digitale");
+			return QObject::tr("Digital output");
 		case EntreeAnalogique:
-			return QObject::tr("Entrée analogique");
+			return QObject::tr("Analogue input");
 		case SortieAnalogique:
-			return QObject::tr("Sortie analogique");
+			return QObject::tr("Analogue output");
 		case EntreeUniverselle:
-			return QObject::tr("Entrée universelle");
+			return QObject::tr("Universal input");
 		case SortieUniverselle:
-			return QObject::tr("Sortie universelle");
+			return QObject::tr("Universal output");
 	}
-	return QObject::tr("Entrée digitale");
+	return QObject::tr("Digital input");
 }
 
 /**

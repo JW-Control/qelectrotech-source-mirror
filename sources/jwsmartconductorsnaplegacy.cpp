@@ -565,7 +565,7 @@ bool addSmartBranch(Diagram *diagram,
     if (use_properties)
     {
         Conductor *other = potential_conductors.values().first();
-        new_conductor->rSequenceNum() = other->sequenceNum();
+        new_conductor->setSequenceNum(other->sequenceNum());
         new_conductor->setProperties(inherited_properties);
     }
     else

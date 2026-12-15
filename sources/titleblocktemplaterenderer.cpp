@@ -1,4 +1,6 @@
 #include "titleblocktemplaterenderer.h"
+#include "diagram.h"
+#include "properties/projectlanguages.h"
 #include "titleblocktemplate.h"
 
 /**
@@ -8,9 +10,7 @@
 */
 TitleBlockTemplateRenderer::TitleBlockTemplateRenderer(QObject *parent) :
 	QObject(parent),
-	m_titleblock_template(nullptr),
-	m_use_cache(true),
-	m_last_known_titleblock_width(-1)
+	m_titleblock_template(nullptr)
 {
 }
 
@@ -39,8 +39,10 @@ void TitleBlockTemplateRenderer::setTitleBlockTemplate(
 		const TitleBlockTemplate *titleblock_template) {
 	if (titleblock_template != m_titleblock_template) {
 		m_titleblock_template = titleblock_template;
-		invalidateRenderedTemplate();
 	}
+		// Always record anew: a template removed from the project and
+		// loaded again may come back at the address of the former one
+	invalidateCache();
 }
 
 /**
@@ -49,7 +51,6 @@ void TitleBlockTemplateRenderer::setTitleBlockTemplate(
 */
 void TitleBlockTemplateRenderer::setContext(const DiagramContext &context) {
 	m_context = context;
-	invalidateRenderedTemplate();
 }
 
 /**
@@ -59,6 +60,36 @@ void TitleBlockTemplateRenderer::setContext(const DiagramContext &context) {
 DiagramContext TitleBlockTemplateRenderer::context() const
 {
 	return  m_context;
+}
+
+/**
+	@brief TitleBlockTemplateRenderer::setLanguages
+	@param languages : the project's texts in other languages, which must
+	outlive this renderer; nullptr to show the context as it is
+*/
+void TitleBlockTemplateRenderer::setLanguages(const ProjectLanguages *languages)
+{
+	m_languages = languages;
+}
+
+/**
+	@brief TitleBlockTemplateRenderer::shownContext
+	@return the context to draw: its texts in the project's active language.
+	context() keeps the words as written, for the project database.
+*/
+DiagramContext TitleBlockTemplateRenderer::shownContext() const
+{
+	if (!m_languages || m_languages->isEmpty()) return m_context;
+	DiagramContext shown;
+	for (const QString &key : m_context.keys()) {
+		const QVariant value = m_context[key];
+		shown.addValue(key,
+					   value.typeId() == QMetaType::QString
+						   ? QVariant(m_languages->translate(value.toString()))
+						   : value,
+					   m_context.keyMustShow(key));
+	}
+	return shown;
 }
 
 /**
@@ -83,22 +114,64 @@ int TitleBlockTemplateRenderer::height() const
 void TitleBlockTemplateRenderer::render(QPainter *provided_painter,
 					int titleblock_width) {
 	if (!m_titleblock_template) return;
-	
-	if (m_use_cache) {
-		// Do we really need to calculate all this again?
-		if (titleblock_width != m_last_known_titleblock_width
-				|| m_rendered_template.isNull()) {
-			renderToQPicture(titleblock_width);
-		}
-		
-		provided_painter -> save();
-		m_rendered_template.play(provided_painter);
-		provided_painter -> restore();
-	} else {
+
+	const DiagramContext context = shownContext();
+
+		// A print, a PDF, an image or an OpenGL viewport: drawn anew.
+		// Only a widget, painted again at every move of the mouse, plays
+		// the recording (working the cells and their texts out takes most
+		// of the time of a repaint of a folio). A screen whose dpi is not
+		// the one of the recording is drawn anew too, so that the texts
+		// keep their size.
+	const QPaintDevice *device = provided_painter -> device();
+	if (!device
+			|| device -> devType() != QInternal::Widget
+			|| device -> logicalDpiX() != m_cache.logicalDpiX()
+			|| device -> logicalDpiY() != m_cache.logicalDpiY())
+	{
 		m_titleblock_template -> render(*provided_painter,
-						m_context,
+						context,
 						titleblock_width);
+		return;
 	}
+
+	if (!m_cache_valid
+			|| m_cache_template   != m_titleblock_template
+			|| m_cache_width      != titleblock_width
+			|| m_cache_background != Diagram::background_color
+			|| m_cache_pen        != provided_painter -> pen().color()
+			|| m_cache_font       != provided_painter -> font()
+			|| m_cache_hints      != provided_painter -> renderHints()
+			|| m_cache_context    != context)
+	{
+		m_cache = QPicture();
+		QPainter recorder(&m_cache);
+		recorder.setPen(provided_painter -> pen());
+		recorder.setFont(provided_painter -> font());
+		recorder.setRenderHints(provided_painter -> renderHints());
+		m_titleblock_template -> render(recorder, context, titleblock_width);
+		recorder.end();
+
+		m_cache_valid      = true;
+		m_cache_template   = m_titleblock_template;
+		m_cache_width      = titleblock_width;
+		m_cache_background = Diagram::background_color;
+		m_cache_pen        = provided_painter -> pen().color();
+		m_cache_font       = provided_painter -> font();
+		m_cache_hints      = provided_painter -> renderHints();
+		m_cache_context    = context;
+	}
+	m_cache.play(provided_painter);
+}
+
+/**
+	@brief TitleBlockTemplateRenderer::invalidateCache
+	Forget the title block recorded for the screen: its template changed
+	without changing its address, so the next paint records it again.
+*/
+void TitleBlockTemplateRenderer::invalidateCache()
+{
+	m_cache_valid = false;
 }
 
 /**
@@ -107,61 +180,18 @@ void TitleBlockTemplateRenderer::render(QPainter *provided_painter,
 	@param titleblock_width
 	@param file_path
 	@param color
+	@param dxf_transform : see TitleBlockTemplate::renderDxf()
 */
 void TitleBlockTemplateRenderer::renderDxf(QRectF &title_block_rect,
 					   int titleblock_width,
 					   QString &file_path,
-					   int color) {
+					   int color,
+					   const QTransform &dxf_transform) {
 	if (!m_titleblock_template) return;
 	m_titleblock_template -> renderDxf(title_block_rect,
-					   m_context,
+					   shownContext(),
 					   titleblock_width,
-					   file_path, color);
-}
-
-/**
-	@brief TitleBlockTemplateRenderer::renderToQPicture
-	Renders the titleblock to the internal QPicture
-	@param titleblock_width : Width of the titleblock to render
-*/
-void TitleBlockTemplateRenderer::renderToQPicture(int titleblock_width) {
-	if (!m_titleblock_template) return;
-	
-	// we render the template on our internal QPicture
-	QPainter painter(&m_rendered_template);
-	
-	m_titleblock_template -> render(painter, m_context, titleblock_width);
-	
-	// memorize the last known width
-	m_last_known_titleblock_width = titleblock_width;
-}
-
-/**
-	@brief TitleBlockTemplateRenderer::invalidateRenderedTemplate
-	Invalidates the previous rendering of the template
-	by resetting the internal QPicture.
-*/
-void TitleBlockTemplateRenderer::invalidateRenderedTemplate()
-{
-	m_rendered_template = QPicture();
-}
-
-/**
-	@brief TitleBlockTemplateRenderer::setUseCache
-	@param use_cache :
-	true for this renderer to use its QPicture-based cache, false otherwise.
-*/
-void TitleBlockTemplateRenderer::setUseCache(bool use_cache) {
-	m_use_cache = use_cache;
-}
-
-/**
-	@brief TitleBlockTemplateRenderer::useCache
-	@return true if this renderer uses its QPicture-based cache,
-	false otherwise.
-*/
-bool TitleBlockTemplateRenderer::useCache() const
-{
-	return(m_use_cache);
+					   file_path, color,
+					   dxf_transform);
 }
 

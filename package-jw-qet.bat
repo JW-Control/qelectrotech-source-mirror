@@ -11,7 +11,7 @@ if not exist "%PACKAGER%" (
 )
 
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%PACKAGER%" ^
-  -BuildDir "build\jw-qet-qt5-nokf" ^
+  -BuildDir "build\jw-qet-qt6" ^
   -OutputRoot "build\p" ^
   -ReleaseDir "release" %*
 

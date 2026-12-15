@@ -16,7 +16,7 @@ echo.
 echo Este script prepara:
 echo   - MSYS2 UCRT64
 echo   - GCC, CMake, Ninja y binutils
-echo   - Qt5 y modulos usados por QElectroTech
+echo   - Qt6, Open CASCADE y modulos usados por QElectroTech
 echo   - KDE Frameworks requeridos
 echo   - 7-Zip para empaquetado
 echo   - JW-QET-Launcher.exe para uso normal sin consola
@@ -73,7 +73,7 @@ if errorlevel 1 (
 
 echo.
 echo [4/6] Instalando dependencias UCRT64...
-"%BASH%" -lc "pacman -S --needed --noconfirm git mingw-w64-ucrt-x86_64-ccache mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-binutils mingw-w64-ucrt-x86_64-qt5-base mingw-w64-ucrt-x86_64-qt5-svg mingw-w64-ucrt-x86_64-qt5-tools mingw-w64-ucrt-x86_64-qt5-translations mingw-w64-ucrt-x86_64-qt5-pdf mingw-w64-ucrt-x86_64-sqlite3 mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-kwidgetsaddons mingw-w64-ucrt-x86_64-kcoreaddons mingw-w64-ucrt-x86_64-extra-cmake-modules mingw-w64-ucrt-x86_64-nsis mingw-w64-ucrt-x86_64-angleproject mingw-w64-ucrt-x86_64-7zip"
+"%BASH%" -lc "pacman -S --needed --noconfirm git mingw-w64-ucrt-x86_64-ccache mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja mingw-w64-ucrt-x86_64-binutils mingw-w64-ucrt-x86_64-qt6-base mingw-w64-ucrt-x86_64-qt6-svg mingw-w64-ucrt-x86_64-qt6-tools mingw-w64-ucrt-x86_64-qt6-translations mingw-w64-ucrt-x86_64-qt6-pdf mingw-w64-ucrt-x86_64-qt6-declarative mingw-w64-ucrt-x86_64-opencascade mingw-w64-ucrt-x86_64-sqlite3 mingw-w64-ucrt-x86_64-pkgconf mingw-w64-ucrt-x86_64-kwidgetsaddons mingw-w64-ucrt-x86_64-kcoreaddons mingw-w64-ucrt-x86_64-extra-cmake-modules mingw-w64-ucrt-x86_64-nsis mingw-w64-ucrt-x86_64-angleproject mingw-w64-ucrt-x86_64-7zip"
 
 if errorlevel 1 (
     echo [ERROR] No se pudieron instalar las dependencias UCRT64.
@@ -131,9 +131,9 @@ set "FAILED=0"
 if exist "%MSYS_ROOT%\ucrt64\bin\cmake.exe" (echo [OK] cmake.exe) else (echo [FALTA] cmake.exe & set "FAILED=1")
 if exist "%MSYS_ROOT%\ucrt64\bin\ninja.exe" (echo [OK] ninja.exe) else (echo [FALTA] ninja.exe & set "FAILED=1")
 if exist "%MSYS_ROOT%\ucrt64\bin\g++.exe" (echo [OK] g++.exe) else (echo [FALTA] g++.exe & set "FAILED=1")
-if exist "%MSYS_ROOT%\ucrt64\bin\windeployqt-qt5.exe" (echo [OK] windeployqt-qt5.exe) else (echo [FALTA] windeployqt-qt5.exe & set "FAILED=1")
+if exist "%MSYS_ROOT%\ucrt64\bin\windeployqt6.exe" (echo [OK] windeployqt6.exe) else (echo [FALTA] windeployqt6.exe & set "FAILED=1")
 if exist "%MSYS_ROOT%\ucrt64\bin\objdump.exe" (echo [OK] objdump.exe) else (echo [FALTA] objdump.exe & set "FAILED=1")
-if exist "%MSYS_ROOT%\ucrt64\bin\Qt5Svg.dll" (echo [OK] Qt5Svg.dll) else (echo [FALTA] Qt5Svg.dll & set "FAILED=1")
+if exist "%MSYS_ROOT%\ucrt64\bin\Qt6Svg.dll" (echo [OK] Qt6Svg.dll) else (echo [FALTA] Qt6Svg.dll & set "FAILED=1")
 
 if "%FAILED%"=="1" (
     echo.

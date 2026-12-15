@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string] $BuildDir = "build\jw-qet-qt5-nokf",
+    [string] $BuildDir = "build\jw-qet-qt6",
     [string] $OutputRoot = "build\p",
     [string] $ReleaseDir = "release",
     [string] $SevenZip = "",
@@ -133,7 +133,7 @@ if ((-not $NoSfx) -and (-not $SfxModule)) {
 }
 
 $windeployqt = Find-FirstExistingPath @(
-    "C:\msys64\ucrt64\bin\windeployqt-qt5.exe",
+    "C:\msys64\ucrt64\bin\windeployqt6.exe",
     "C:\msys64\ucrt64\bin\windeployqt.exe"
 )
 if (-not $windeployqt) {
@@ -161,7 +161,9 @@ Copy-Item -LiteralPath $launcher_source -Destination (Join-Path $portable_dir "r
 
 Copy-DirectoryContents (Join-Path $repo_root "elements") (Join-Path $portable_dir "elements")
 Copy-DirectoryContents (Join-Path $repo_root "titleblocks") (Join-Path $portable_dir "titleblocks")
-Copy-DirectoryContents (Join-Path $repo_root "lang") (Join-Path $portable_dir "lang")
+# Upstream no longer tracks the compiled .qm files: lrelease writes them
+# to <build>\lang, so the portable package takes them from there.
+Copy-DirectoryContents (Join-Path $build_path "lang") (Join-Path $portable_dir "lang")
 Copy-DirectoryContents (Join-Path $repo_root "fonts") (Join-Path $portable_dir "fonts")
 
 if (Test-Path -LiteralPath (Join-Path $repo_root "docs\collaboration")) {
@@ -171,7 +173,7 @@ if (Test-Path -LiteralPath (Join-Path $repo_root "tools")) {
     Copy-DirectoryContents (Join-Path $repo_root "tools") (Join-Path $portable_dir "tools")
 }
 
-& $windeployqt --compiler-runtime --force --no-angle --no-opengl-sw --ignore-library-errors --dir $portable_dir (Join-Path $portable_dir "qelectrotech.exe")
+& $windeployqt --compiler-runtime --force --no-opengl-sw --ignore-library-errors --dir $portable_dir (Join-Path $portable_dir "qelectrotech.exe")
 if ($LASTEXITCODE -ne 0) {
     throw "windeployqt fallo con codigo $LASTEXITCODE"
 }

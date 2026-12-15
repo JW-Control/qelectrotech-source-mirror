@@ -17,25 +17,40 @@
 */
 #include "propertieseditorfactory.h"
 
-#include "../PropertiesEditor/propertieseditorwidget.h"
-#include "../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../diagram.h"
-#include "../qetgraphicsitem/ViewItem/projectdbmodel.h"
-#include "../qetgraphicsitem/ViewItem/qetgraphicstableitem.h"
-#include "../qetgraphicsitem/ViewItem/ui/graphicstablepropertieseditor.h"
-#include "../qetgraphicsitem/ViewItem/ui/projectdbmodelpropertieswidget.h"
-#include "../qetgraphicsitem/diagramimageitem.h"
-#include "../qetgraphicsitem/dynamicelementtextitem.h"
-#include "../qetgraphicsitem/element.h"
-#include "../qetgraphicsitem/elementtextitemgroup.h"
-#include "../qetgraphicsitem/independenttextitem.h"
-#include "../qetgraphicsitem/qetshapeitem.h"
-#include "../qetinformation.h"
-#include "../ui/dynamicelementtextitemeditor.h"
-#include "../ui/elementpropertieswidget.h"
-#include "../ui/imagepropertieswidget.h"
-#include "../ui/inditextpropertieswidget.h"
-#include "../ui/shapegraphicsitempropertieswidget.h"
+#include <PropertiesEditor/propertieseditorwidget.h>
+#include <cable/cablepart.h>
+#include <cable/cablepropertieseditorwidget.h>
+#include <cablelist/cablelistmodel.h>
+#include <cablelist/cablelistmodelpropertieswidget.h>
+#include <terminallist/terminallistmodel.h>
+#include <terminallist/terminallistmodelpropertieswidget.h>
+#include <qetgraphicsitem/ViewItem/projectdbmodel.h>
+#include <qetgraphicsitem/ViewItem/qetgraphicstableitem.h>
+#include <qetgraphicsitem/ViewItem/ui/graphicstablepropertieseditor.h>
+#include <qetgraphicsitem/ViewItem/ui/projectdbmodelpropertieswidget.h>
+#include <qetgraphicsitem/conductor.h>
+#include <qetgraphicsitem/conductortextitem.h>
+#include <qetgraphicsitem/diagramimageitem.h>
+#include <qetgraphicsitem/dynamicelementtextitem.h>
+#include <qetgraphicsitem/element.h>
+#include <qetgraphicsitem/elementtextitemgroup.h>
+#include <qetgraphicsitem/independenttextitem.h>
+#include <qetgraphicsitem/qetshapeitem.h>
+#include <qetgraphicsitem/dimensionitem.h>
+#include <ui/dimensionpropertieswidget.h>
+#include <qetgraphicsitem/structureboxitem.h>
+#include <ui/dynamicelementtextitemeditor.h>
+#include <ui/elementpropertieswidget.h>
+#include <ui/conductorpropertieseditorwidget.h>
+#include <ui/imagepropertieswidget.h>
+#include <ui/inditextpropertieswidget.h>
+#include <ui/multielementinfowidget.h>
+#include <ui/shapegraphicsitempropertieswidget.h>
+#include <panel/panelshapewidget.h>
+#include <ui/structureboxpropertieswidget.h>
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <diagram.h>
+#include <qetinformation.h>
 
 #include <QColor>
 #include <QFont>
@@ -646,7 +661,50 @@ class MultiDynamicTextPropertiesWidget : public PropertiesEditorWidget
 		bool m_rebuilding = false;
 };
 
+/**
+	JW Control: several elements selected.
+	Upstream edits their information (MultiElementInfoWidget, #1439) and the
+	JW fork edits the format of their dynamic texts. Both are useful and do
+	not overlap, so they are shown side by side in two tabs.
+*/
+class JwMultiElementPropertiesWidget : public PropertiesEditorWidget
+{
+	public:
+		JwMultiElementPropertiesWidget(const QList<Element *> &elements,
+									   int other_items,
+									   QWidget *parent = nullptr) :
+			PropertiesEditorWidget(parent)
+		{
+			auto *layout = new QVBoxLayout(this);
+			layout->setContentsMargins(0, 0, 0, 0);
+			auto *tabs = new QTabWidget(this);
+			m_info = new MultiElementInfoWidget(elements, other_items, tabs);
+			m_texts = new MultiDynamicTextPropertiesWidget(elements, tabs);
+			tabs->addTab(m_info, m_info->title());
+			tabs->addTab(m_texts, m_texts->title());
+			layout->addWidget(tabs);
+		}
+
+		void apply() override {m_info->apply();}
+		void reset() override {m_info->reset(); m_texts->updateUi();}
+		QUndoCommand *associatedUndo() const override {return m_info->associatedUndo();}
+		QString title() const override {return m_info->title();}
+		void updateUi() override {m_info->updateUi(); m_texts->updateUi();}
+		bool setLiveEdit(bool live_edit) override
+		{
+			m_live_edit = live_edit;
+			m_texts->setLiveEdit(live_edit);
+			return m_info->setLiveEdit(live_edit);
+		}
+
+	private:
+		MultiElementInfoWidget *m_info = nullptr;
+		MultiDynamicTextPropertiesWidget *m_texts = nullptr;
+};
+
 } // namespace
+#include <QSet>
+#include <QSettings>
 
 /**
 	@brief PropertiesEditorFactory::propertiesEditor
@@ -662,7 +720,7 @@ PropertiesEditorWidget *PropertiesEditorFactory::propertiesEditor(
 		PropertiesEditorWidget *editor,
 		QWidget *parent)
 {
-	if (auto m = static_cast<ProjectDBModel *>(model))
+	if (auto m = dynamic_cast<ProjectDBModel *>(model))
 	{
 		if (editor &&
 			editor->metaObject()->className()
@@ -672,6 +730,28 @@ PropertiesEditorWidget *PropertiesEditorFactory::propertiesEditor(
 			return editor;
 		}
 		return new ProjectDBModelPropertiesWidget(m, parent);
+	}
+	if (auto m = dynamic_cast<CableListModel *>(model))
+	{
+		if (editor &&
+			editor->metaObject()->className()
+				== CableListModelPropertiesWidget::staticMetaObject.className())
+		{
+			static_cast<CableListModelPropertiesWidget *>(editor)->setModel(m);
+			return editor;
+		}
+		return new CableListModelPropertiesWidget(m, parent);
+	}
+	if (auto m = dynamic_cast<TerminalListModel *>(model))
+	{
+		if (editor &&
+			editor->metaObject()->className()
+				== TerminalListModelPropertiesWidget::staticMetaObject.className())
+		{
+			static_cast<TerminalListModelPropertiesWidget *>(editor)->setModel(m);
+			return editor;
+		}
+		return new TerminalListModelPropertiesWidget(m, parent);
 	}
 	return nullptr;
 }
@@ -690,6 +770,25 @@ PropertiesEditorWidget *PropertiesEditorFactory::propertiesEditor(
 		PropertiesEditorWidget *editor,
 		QWidget *parent)
 {
+		//Selecting a conductor's text label edits its parent conductor (#500),
+		//mirroring how double-clicking the label opens the conductor dialog.
+		//A rubber band over wires selects their labels too: each label
+		//counts as its conductor, once.
+	QList<QGraphicsItem *> mapped;
+	QSet<QGraphicsItem *> seen;
+	for (QGraphicsItem *qgi : std::as_const(items)) {
+		if (auto *cti = qgraphicsitem_cast<ConductorTextItem *>(qgi)) {
+			if (Conductor *parent_cond = cti->parentConductor()) {
+				qgi = parent_cond;
+			}
+		}
+		if (!seen.contains(qgi)) {
+			seen.insert(qgi);
+			mapped << qgi;
+		}
+	}
+	items = MultiElementInfoWidget::withoutOwnTexts(mapped);
+
 	const int count_ = items.size();
 	if (count_ == 0) {
 		return nullptr;
@@ -697,32 +796,67 @@ PropertiesEditorWidget *PropertiesEditorFactory::propertiesEditor(
 	QGraphicsItem *item = items.first();
 	const int type_ = item->type();
 
-		//The editor widget can only edit one item
-		//or several items of the same type
-	for (auto qgi : items) {
-		if (qgi->type() != type_) {
-			return nullptr;
-		}
-	}
-
 	QString class_name;
 	if (editor) {
 		class_name = editor->metaObject()->className();
 	}
 
+		//The editor widget can only edit one item
+		//or several items of the same type,
+		//or the information of several elements (#1439)
+	bool same_type = true;
+	for (auto qgi : items) {
+		if (qgi->type() != type_) {
+			same_type = false;
+			break;
+		}
+	}
+	if (!same_type || (type_ == Element::Type && count_ > 1))
+	{
+		const QList<Element *> elements =
+				MultiElementInfoWidget::informationElements(items);
+		if (elements.isEmpty()) {
+			return nullptr;
+		}
+		const int other_items = count_ - elements.size();
+			//JW Control: only elements selected, all of them with
+			//information: add the tab that formats their dynamic texts
+		if (same_type && other_items == 0) {
+			return new JwMultiElementPropertiesWidget(elements, other_items, parent);
+		}
+		if (class_name == MultiElementInfoWidget::staticMetaObject.className())
+		{
+			static_cast<MultiElementInfoWidget *>(editor)->setElements(elements, other_items);
+			return editor;
+		}
+		return new MultiElementInfoWidget(elements, other_items, parent);
+	}
+
 	switch (type_)
 	{
-		case Element::Type: //1000
+		case Conductor::Type: //1001
 		{
-			if (count_ > 1)
-			{
-				QList<Element *> elements;
-				for (QGraphicsItem *qgi : items) {
-					elements << static_cast<Element *>(qgi);
-				}
-				return new MultiDynamicTextPropertiesWidget(elements, parent);
+			//Off unless enabled in the preferences (General page): selecting
+			//a conductor then brings up nothing in the dock, as before.
+			if (!QSettings().value(
+					QStringLiteral("diagrameditor/conductor_properties_panel"),
+					false).toBool()) {
+				return nullptr;
+			}
+			QList<Conductor *> conductors;
+			for (QGraphicsItem *qgi : std::as_const(items)) {
+				conductors << static_cast<Conductor *>(qgi);
 			}
 
+			if (class_name == ConductorPropertiesEditorWidget::staticMetaObject.className())
+			{
+				static_cast<ConductorPropertiesEditorWidget*>(editor)->setConductors(conductors);
+				return editor;
+			}
+			return new ConductorPropertiesEditorWidget(conductors, parent);
+		}
+		case Element::Type: //1000
+		{
 			auto elmt = static_cast<Element*>(item);
 			//auto created_editor = new ElementPropertiesWidget(elmt, parent);
 
@@ -763,6 +897,17 @@ PropertiesEditorWidget *PropertiesEditorFactory::propertiesEditor(
 				shapes_list.append(static_cast<QetShapeItem*>(qgi));
 			}
 
+				//A single part of a cabinet layout: its own properties
+			if (shapes_list.size() == 1 && shapes_list.first()->isPanelPart())
+			{
+				if (class_name == PanelShapePropertiesWidget::staticMetaObject.className())
+				{
+					static_cast<PanelShapePropertiesWidget*>(editor)->setItem(shapes_list.first());
+					return editor;
+				}
+				return new PanelShapePropertiesWidget(shapes_list.first(), parent);
+			}
+
 			if (class_name == ShapeGraphicsItemPropertiesWidget::staticMetaObject.className())
 			{
 				static_cast<ShapeGraphicsItemPropertiesWidget*>(editor)->setItems(shapes_list);
@@ -770,6 +915,32 @@ PropertiesEditorWidget *PropertiesEditorFactory::propertiesEditor(
 			}
 
 			return new ShapeGraphicsItemPropertiesWidget(shapes_list, parent);
+		}
+		case DimensionItem::Type: //1014
+		{
+			QList<DimensionItem *> dim_list;
+			for (QGraphicsItem *qgi : items) {
+				dim_list.append(static_cast<DimensionItem*>(qgi));
+			}
+
+			if (class_name == DimensionPropertiesWidget::staticMetaObject.className())
+			{
+				static_cast<DimensionPropertiesWidget*>(editor)->setItems(dim_list);
+				return editor;
+			}
+
+			return new DimensionPropertiesWidget(dim_list, parent);
+		}
+		case StructureBoxItem::Type: //1015
+		{
+				//A structure box is a QetShapeItem subclass, but the useful
+				//thing to edit is its plant/location/prefix identity rather
+				//than its pen and brush -- so it gets its own editor instead
+				//of falling into the shape case above.
+			if (count_ > 1) {
+				return nullptr;
+			}
+			return new StructureBoxPropertiesWidget(static_cast<StructureBoxItem *>(item), parent);
 		}
 		case DynamicElementTextItem::Type: //1010
 		{
@@ -824,6 +995,27 @@ PropertiesEditorWidget *PropertiesEditorFactory::propertiesEditor(
 				return editor;
 			}
 			return new GraphicsTablePropertiesEditor(table, parent);
+		}
+		case CablePart::Type: //1012
+		{
+			if (count_ > 1) {
+				return nullptr;
+			}
+			auto part = static_cast<CablePart *>(item);
+				//The fields belong to the cable, never to one of its
+				//lines: whichever line is picked, it is the cable which
+				//is edited.
+			Cable *cable = part->cable();
+			if (!cable) {
+				return nullptr;
+			}
+
+			if (class_name == CablePropertiesEditorWidget::staticMetaObject.className())
+			{
+				static_cast<CablePropertiesEditorWidget *>(editor)->setCable(cable, part);
+				return editor;
+			}
+			return new CablePropertiesEditorWidget(cable, part, parent);
 		}
 		default:
 			return nullptr;

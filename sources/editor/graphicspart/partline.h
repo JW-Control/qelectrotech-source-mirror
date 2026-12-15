@@ -18,7 +18,7 @@
 #ifndef PART_LINE_H
 #define PART_LINE_H
 
-#include "../../qet.h"
+#include <qet.h>
 #include "customelementgraphicpart.h"
 
 class QPropertyUndoCommand;
@@ -68,7 +68,7 @@ class PartLine : public CustomElementGraphicPart
 		 */
 		int type() const override { return Type; }
 		void paint(QPainter *, const QStyleOptionGraphicsItem *, QWidget * = nullptr) override;
-		QString name() const override { return(QObject::tr("ligne", "element part name")); }
+		QString name() const override { return(QObject::tr("line", "element part name")); }
 		QString xmlName() const override { return(QString("line")); }
 		const QDomElement toXml(QDomDocument &) const override;
 		void fromXml(const QDomElement &) override;
@@ -96,8 +96,8 @@ class PartLine : public CustomElementGraphicPart
 		void  setSecondEndLength(const qreal &l);
 		void  setRotation(qreal angle);
 		qreal rotation() const;
-		void  flip();
-		void  mirror();
+		void  flip(qreal axis_y = 0);
+		void  mirror(qreal axis_x = 0);
 
 		void addHandler() override;
 		void removeHandler() override;
@@ -127,6 +127,6 @@ class PartLine : public CustomElementGraphicPart
 		int m_vector_index = -1;
 		QPropertyUndoCommand *m_undo_command;
 		QVector<QetGraphicsHandlerItem *> m_handler_vector;
-		qreal m_rot;
+		qreal m_rot = 0;
 };
 #endif

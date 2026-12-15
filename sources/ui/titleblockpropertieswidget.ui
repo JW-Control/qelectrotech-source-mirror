@@ -29,7 +29,7 @@
    <item>
     <widget class="QGroupBox" name="m_tbt_gb">
      <property name="title">
-      <string>Informations des cartouches</string>
+      <string>Title block information</string>
      </property>
      <property name="checkable">
       <bool>false</bool>
@@ -46,14 +46,14 @@
         <item>
          <widget class="QLabel" name="m_tbt_label">
           <property name="text">
-           <string>Modèle :</string>
+           <string>Template:</string>
           </property>
          </widget>
         </item>
         <item>
          <widget class="QComboBox" name="m_tbt_cb">
           <property name="sizePolicy">
-           <sizepolicy hsizetype="Preferred" vsizetype="Expanding">
+           <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
             <horstretch>0</horstretch>
             <verstretch>0</verstretch>
            </sizepolicy>
@@ -63,7 +63,7 @@
         <item>
          <widget class="QComboBox" name="m_display_at_cb">
           <property name="sizePolicy">
-           <sizepolicy hsizetype="Preferred" vsizetype="Expanding">
+           <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
             <horstretch>0</horstretch>
             <verstretch>0</verstretch>
            </sizepolicy>
@@ -81,7 +81,7 @@
            </size>
           </property>
           <property name="toolTip">
-           <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Affiche le cartouche en bas (horizontalement) ou à droite (verticalement) du folio.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+           <string>&lt;html&gt; &lt;head/&gt;&lt;body&gt;&lt;p&gt;Sets the title block at the bottom (horizontal) or right (vertically) of the sheet.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
           </property>
           <property name="iconSize">
            <size>
@@ -94,8 +94,7 @@
             <string notr="true"/>
            </property>
            <property name="icon">
-            <iconset resource="../../qelectrotech.qrc">
-             <normaloff>:/ico/22x22/titleblock-bottom.png</normaloff>:/ico/22x22/titleblock-bottom.png</iconset>
+            <iconset theme="titleblock-bottom"/>
            </property>
           </item>
           <item>
@@ -103,8 +102,7 @@
             <string notr="true"/>
            </property>
            <property name="icon">
-            <iconset resource="../../qelectrotech.qrc">
-             <normaloff>:/ico/22x22/titleblock-right.png</normaloff>:/ico/22x22/titleblock-right.png</iconset>
+            <iconset theme="titleblock-right"/>
            </property>
           </item>
          </widget>
@@ -112,7 +110,7 @@
         <item>
          <widget class="QPushButton" name="m_tbt_pb">
           <property name="sizePolicy">
-           <sizepolicy hsizetype="Preferred" vsizetype="Expanding">
+           <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
             <horstretch>0</horstretch>
             <verstretch>0</verstretch>
            </sizepolicy>
@@ -121,8 +119,7 @@
            <string/>
           </property>
           <property name="icon">
-           <iconset resource="../../qelectrotech.qrc">
-            <normaloff>:/ico/22x22/edit-rename.png</normaloff>:/ico/22x22/edit-rename.png</iconset>
+           <iconset theme="edit-rename"/>
           </property>
           <property name="iconSize">
            <size>
@@ -140,7 +137,7 @@
       <item>
        <widget class="QTabWidget" name="tabWidget">
         <property name="sizePolicy">
-         <sizepolicy hsizetype="Preferred" vsizetype="Preferred">
+         <sizepolicy hsizetype="Preferred" vsizetype="Expanding">
           <horstretch>0</horstretch>
           <verstretch>0</verstretch>
          </sizepolicy>
@@ -165,7 +162,7 @@
         </property>
         <widget class="QWidget" name="tab">
          <attribute name="title">
-          <string>Principales</string>
+          <string>Main</string>
          </attribute>
          <layout class="QVBoxLayout" name="verticalLayout_2">
           <item>
@@ -173,14 +170,14 @@
             <item row="3" column="1">
              <widget class="QLabel" name="label_4">
               <property name="text">
-               <string>Date :</string>
+               <string>Date:</string>
               </property>
               <property name="alignment">
                <set>Qt::AlignLeading|Qt::AlignLeft|Qt::AlignTop</set>
               </property>
              </widget>
             </item>
-            <item row="10" column="3">
+            <item row="12" column="3">
              <layout class="QGridLayout" name="gridLayout">
               <item row="0" column="0">
                <widget class="QComboBox" name="auto_page_cb">
@@ -210,8 +207,7 @@
                  <string/>
                 </property>
                 <property name="icon">
-                 <iconset resource="../../qelectrotech.qrc">
-                  <normaloff>:/ico/16x16/configure.png</normaloff>:/ico/16x16/configure.png</iconset>
+                 <iconset theme="configure"/>
                 </property>
                </widget>
               </item>
@@ -220,63 +216,133 @@
             <item row="2" column="1">
              <widget class="QLabel" name="label_3">
               <property name="text">
-               <string>Auteur :</string>
+               <string>Author:</string>
               </property>
              </widget>
             </item>
-            <item row="9" column="1">
+            <item row="11" column="1">
              <widget class="QLabel" name="label_12">
               <property name="text">
-               <string>Indice Rev:</string>
+               <string>Rev index:</string>
               </property>
              </widget>
             </item>
             <item row="8" column="3">
              <widget class="QLineEdit" name="m_loc">
               <property name="toolTip">
-               <string>Disponible en tant que %locmach pour les modèles de cartouches</string>
+               <string>Available as variable %locmach for title blocks</string>
+              </property>
+             </widget>
+            </item>
+            <item row="9" column="1">
+             <widget class="QLabel" name="m_folio_group_label">
+              <property name="text">
+               <string>Folio group:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="9" column="3">
+             <widget class="QLineEdit" name="m_folio_group_le">
+              <property name="toolTip">
+               <string>The group this folio belongs to. Left empty, it is the plant. Available as variable %{folio_group} for title blocks</string>
+              </property>
+             </widget>
+            </item>
+            <item row="13" column="1">
+             <widget class="QLabel" name="m_higher_plant_label">
+              <property name="text">
+               <string>Higher-level function (==):</string>
+              </property>
+             </widget>
+            </item>
+            <item row="13" column="3">
+             <widget class="QLineEdit" name="m_higher_plant_le">
+              <property name="toolTip">
+               <string>The IEC 81346 level above the plant: ==A1 in ==A1=P1+L1-K1. Left empty, there is none. Available as variable %{higher_plant} for title blocks</string>
+              </property>
+             </widget>
+            </item>
+            <item row="14" column="1">
+             <widget class="QLabel" name="m_higher_location_label">
+              <property name="text">
+               <string>Higher-level location (++):</string>
+              </property>
+             </widget>
+            </item>
+            <item row="14" column="3">
+             <widget class="QLineEdit" name="m_higher_location_le">
+              <property name="toolTip">
+               <string>The IEC 81346 level above the location: ++S1 in =P1++S1+L1-K1. Left empty, there is none. Available as variable %{higher_location} for title blocks</string>
+              </property>
+             </widget>
+            </item>
+            <item row="15" column="1">
+             <widget class="QLabel" name="m_document_kind_label">
+              <property name="text">
+               <string>Document kind (&amp;):</string>
+              </property>
+             </widget>
+            </item>
+            <item row="15" column="3">
+             <widget class="QLineEdit" name="m_document_kind_le">
+              <property name="toolTip">
+               <string>What kind of document this folio is, as an IEC 61355 code. Left empty, none. Available as variable %{document_kind} for title blocks</string>
+              </property>
+             </widget>
+            </item>
+            <item row="10" column="1">
+             <widget class="QLabel" name="m_folio_subgroup_label">
+              <property name="text">
+               <string>Folio sub-group:</string>
+              </property>
+             </widget>
+            </item>
+            <item row="10" column="3">
+             <widget class="QLineEdit" name="m_folio_subgroup_le">
+              <property name="toolTip">
+               <string>The sub-group of this folio within its group. Left empty, it is the location. Available as variable %{folio_subgroup} for title blocks</string>
               </property>
              </widget>
             </item>
             <item row="6" column="3">
              <widget class="QLineEdit" name="m_plant">
               <property name="toolTip">
-               <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Disponible en tant que %plant pour les modèles de cartouches&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+               <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Available as% plant for title block templates&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
               </property>
              </widget>
             </item>
             <item row="1" column="3">
              <widget class="QLineEdit" name="m_title_le">
               <property name="toolTip">
-               <string>Disponible en tant que %title pour les modèles de cartouches</string>
+               <string>Available as variable %title for title blocks</string>
               </property>
              </widget>
             </item>
             <item row="5" column="1">
              <widget class="QLabel" name="label_6">
               <property name="text">
-               <string>Folio :</string>
+               <string>Sheet:</string>
               </property>
              </widget>
             </item>
             <item row="4" column="1">
              <widget class="QLabel" name="label_5">
               <property name="text">
-               <string>Fichier :</string>
+               <string>File:</string>
               </property>
              </widget>
             </item>
             <item row="2" column="3">
              <widget class="QLineEdit" name="m_author_le">
               <property name="toolTip">
-               <string>Disponible en tant que %author pour les modèles de cartouches</string>
+               <string>Available as variable %author for title blocks</string>
               </property>
              </widget>
             </item>
             <item row="4" column="3">
              <widget class="QLineEdit" name="m_file_le">
               <property name="toolTip">
-               <string>Disponible en tant que %filename pour les modèles de cartouches</string>
+               <string>Available as variable %filename for title blocks</string>
               </property>
              </widget>
             </item>
@@ -285,35 +351,34 @@
               <item row="0" column="0">
                <widget class="QRadioButton" name="m_no_date_rb">
                 <property name="text">
-                 <string>Pas de date</string>
+                 <string>No date</string>
                 </property>
                </widget>
               </item>
               <item row="1" column="0">
                <widget class="QRadioButton" name="m_current_date_rb">
                 <property name="text">
-                 <string>Date courante</string>
+                 <string>Current date</string>
                 </property>
                </widget>
               </item>
               <item row="2" column="2">
                <widget class="QPushButton" name="m_date_now_pb">
                 <property name="toolTip">
-                 <string>Appliquer la date actuelle</string>
+                 <string>Set to current date</string>
                 </property>
                 <property name="text">
                  <string/>
                 </property>
                 <property name="icon">
-                 <iconset resource="../../qelectrotech.qrc">
-                  <normaloff>:/ico/22x22/start.png</normaloff>:/ico/22x22/start.png</iconset>
+                 <iconset theme="start"/>
                 </property>
                </widget>
               </item>
               <item row="2" column="1">
                <widget class="QDateEdit" name="m_date_edit">
                 <property name="toolTip">
-                 <string>Disponible en tant que %date pour les modèles de cartouches</string>
+                 <string>Available as variable %date for title blocks</string>
                 </property>
                 <property name="frame">
                  <bool>true</bool>
@@ -326,7 +391,7 @@
               <item row="2" column="0">
                <widget class="QRadioButton" name="m_fixed_date_rb">
                 <property name="text">
-                 <string>Date fixe :</string>
+                 <string>Fixed date:</string>
                 </property>
                </widget>
               </item>
@@ -335,22 +400,22 @@
             <item row="5" column="3">
              <widget class="QLineEdit" name="m_folio_le">
               <property name="toolTip">
-               <string>Disponible en tant que %folio pour les modèles de cartouches
-Les variables suivantes sont utilisables :
-- %id : numéro du folio courant dans le projet 
-- %total : nombre total de folios dans le projet 
-- %autonum : Folio Auto Numeration</string>
+               <string>Available as % folio for titleblock models
+The following variables can be used:
+-%id: current number of sheets in the project
+-%total: total number of sheets in the project
+-%autonum: sheet auto numbering</string>
               </property>
              </widget>
             </item>
             <item row="1" column="1">
              <widget class="QLabel" name="label_2">
               <property name="text">
-               <string>Titre :</string>
+               <string>Title:</string>
               </property>
              </widget>
             </item>
-            <item row="10" column="1">
+            <item row="12" column="1">
              <widget class="QLabel" name="label_9">
               <property name="sizePolicy">
                <sizepolicy hsizetype="Preferred" vsizetype="Minimum">
@@ -359,28 +424,28 @@ Les variables suivantes sont utilisables :
                </sizepolicy>
               </property>
               <property name="text">
-               <string>Page Num:</string>
+               <string>Page no.:</string>
               </property>
              </widget>
             </item>
-            <item row="9" column="3">
+            <item row="11" column="3">
              <widget class="QLineEdit" name="m_indice">
               <property name="toolTip">
-               <string>Disponible en tant que %indexrev pour les modèles de cartouches</string>
+               <string>Available as variable %indexrev for title blocks</string>
               </property>
              </widget>
             </item>
             <item row="6" column="1">
              <widget class="QLabel" name="label_10">
               <property name="text">
-               <string>Installation :</string>
+               <string>Plant:</string>
               </property>
              </widget>
             </item>
             <item row="8" column="1">
              <widget class="QLabel" name="label_11">
               <property name="text">
-               <string>Localisation:</string>
+               <string>Location :</string>
               </property>
              </widget>
             </item>
@@ -403,7 +468,7 @@ Les variables suivantes sont utilisables :
         </widget>
         <widget class="QWidget" name="tab_2">
          <attribute name="title">
-          <string>Personnalisées</string>
+          <string>Custom</string>
          </attribute>
          <layout class="QVBoxLayout" name="verticalLayout">
           <item>
@@ -411,8 +476,7 @@ Les variables suivantes sont utilisables :
             <item>
              <widget class="QLabel" name="label_8">
               <property name="text">
-               <string>Vous pouvez définir ici vos propres associations noms/valeurs pour que le cartouche en tienne compte. Exemple :
-associer le nom &quot;volta&quot; et la valeur &quot;1745&quot; remplacera %{volta} par 1745 dans le cartouche.</string>
+               <string>You may define here your own name/value associations so the title block takes them into account. E.g. associating the name "volta" with the value "1745" will replace %{volta} by 1745 within the title block.</string>
               </property>
               <property name="wordWrap">
                <bool>true</bool>
@@ -442,6 +506,11 @@ associer le nom &quot;volta&quot; et la valeur &quot;1745&quot; remplacera %{vol
   <tabstop>m_folio_le</tabstop>
   <tabstop>m_plant</tabstop>
   <tabstop>m_loc</tabstop>
+  <tabstop>m_folio_group_le</tabstop>
+  <tabstop>m_folio_subgroup_le</tabstop>
+  <tabstop>m_higher_plant_le</tabstop>
+  <tabstop>m_higher_location_le</tabstop>
+  <tabstop>m_document_kind_le</tabstop>
   <tabstop>m_indice</tabstop>
   <tabstop>auto_page_cb</tabstop>
   <tabstop>m_edit_autofolionum_pb</tabstop>

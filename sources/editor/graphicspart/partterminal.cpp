@@ -17,9 +17,9 @@
 */
 #include "partterminal.h"
 
-#include "../elementscene.h"
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../../qetgraphicsitem/terminal.h"
+#include <editor/elementscene.h>
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <qetgraphicsitem/terminal.h>
 
 /**
 	@brief PartTerminal::PartTerminal
@@ -293,9 +293,9 @@ qreal PartTerminal::rotation() const {
 	@brief PartTerminal::flip
 	turn part upside down
 */
-void PartTerminal::flip() {
+void PartTerminal::flip(qreal axis_y) {
 	d->m_pos.setX(         pos().x());
-	d->m_pos.setY((-1.0) * pos().y());
+	d->m_pos.setY(2 * axis_y - pos().y());
 	switch (d->m_orientation) {
 		case Qet::North : setOrientation(Qet::South);
 						  break;
@@ -314,8 +314,8 @@ void PartTerminal::flip() {
 	@brief PartTerminal::mirror
 	turn part from left to right
 */
-void PartTerminal::mirror() {
-	d->m_pos.setX((-1.0) * pos().x());
+void PartTerminal::mirror(qreal axis_x) {
+	d->m_pos.setX(2 * axis_x - pos().x());
 	d->m_pos.setY(         pos().y());
 	switch (d->m_orientation) {
 		case Qet::North : break;
@@ -387,6 +387,11 @@ void PartTerminal::setTerminalType(TerminalData::Type type)
 void PartTerminal::setNewUuid()
 {
 	d -> m_uuid = QUuid::createUuid();
+}
+
+QUuid PartTerminal::uuid() const
+{
+	return d -> m_uuid;
 }
 
 void PartTerminal::setShowName(bool show)
@@ -474,6 +479,13 @@ void PartTerminal::setMasterLabelIndex(int index)
 	d->m_master_label_index = index;
 	update();
 	emit masterLabelIndexChanged();
+}
+
+void PartTerminal::setPotential(const QString &potential)
+{
+	if (d->m_potential == potential) return;
+	d->m_potential = potential;
+	emit potentialChanged();
 }
 
 /**
@@ -573,7 +585,7 @@ void PartTerminal::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 		if (m_original_label_pos != d->m_label_pos) {
 			auto undo = new QPropertyUndoCommand(this, "label_pos",
 				QVariant(m_original_label_pos), QVariant(d->m_label_pos));
-			undo->setText(tr("Déplacer le label d'une borne"));
+			undo->setText(tr("Move the label to a terminal"));
 			undo->enableAnimation();
 			elementScene()->undoStack().push(undo);
 		}

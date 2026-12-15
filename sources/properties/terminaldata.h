@@ -18,7 +18,7 @@
 #ifndef TERMINALDATA_H
 #define TERMINALDATA_H
 
-#include "../qet.h"
+#include <qet.h>
 #include "propertiesinterface.h"
 
 #include <QColor>
@@ -102,6 +102,19 @@ class TerminalData : public PropertiesInterface
 			It can be used to create wiring harness tables
 		*/
 		QString m_name;
+
+		/**
+			@brief m_potential
+			An optional, symbol-author-chosen grouping identifier shared by
+			terminals that belong to the same physical terminal within
+			a multi-terminal block. When the function separation checkbox
+			(element information potential_isolating) is enabled
+			on the parent element, terminals sharing a non-empty,
+			matching m_potential stay linked to each other; terminals
+			with different (or empty) values become separated from each
+			other. Empty by default.
+		*/
+		QString m_potential;
 
 		/**
 			@brief m_pos

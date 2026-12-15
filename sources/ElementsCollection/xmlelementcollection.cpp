@@ -17,10 +17,11 @@
 */
 #include "xmlelementcollection.h"
 
-#include "../NameList/nameslist.h"
-#include "../qetproject.h"
-#include "../qetxml.h"
+#include <NameList/nameslist.h>
+#include <qetproject.h>
+#include <qetxml.h>
 #include "elementslocation.h"
+#include "terminaluuids.h"
 
 /**
 	@brief XmlElementCollection::XmlElementCollection
@@ -86,6 +87,8 @@ XmlElementCollection::XmlElementCollection(QETProject *project) :
 	names.addName("el",    QString(greek_data, 18));
 	//names.addName("el",    "Εισηγμένα στοιχεία);
 	names.addName("en",    "Imported elements");
+	names.addName("en", "Imported elements");
+	names.addName("lv", "Importētie elementi");
 	names.addName("es",    "Elementos importados");
 	names.addName("fr",    "Éléments importés");
 	names.addName("hr",    "Uvezeni elementi");
@@ -102,6 +105,7 @@ XmlElementCollection::XmlElementCollection(QETProject *project) :
 	names.addName("ro",    "Elemente importate");
 	names.addName("ru",    QString(russian_data, 24));
 	//names.addName("ru",    "Импортированные элементы");
+	names.addName("sk",    "Importované prvky");
 	names.addName("sl",    "Uvoženi elementi");
 	names.addName("sv",    "Importerade element");
 	names.addName("tr",    QString(turkish_data, 12));
@@ -127,9 +131,13 @@ XmlElementCollection::XmlElementCollection(const QDomElement &dom_element,
 	QObject(project),
 	m_project(project)
 {
-	if (dom_element.tagName() == "collection")
+	if (dom_element.tagName() == "collection") {
 		m_dom_document.appendChild(m_dom_document.importNode(
 						   dom_element, true));
+			//Before any folio is built from these symbols, so that their
+			//terminals carry the uuid the next save writes
+		TerminalUuids::fillMissing(root());
+	}
 	else
 		qDebug() << "XmlElementCollection : tagName of dom_element is not collection";
 }
@@ -152,6 +160,16 @@ QDomElement XmlElementCollection::root() const
 */
 QDomElement XmlElementCollection::importCategory() const
 {
+		//Found by name: a project may hold other top-level categories,
+		//and before the "import" one (lmdg.qet has "k_elem" first). Every
+		//lookup of an imported element is under "import/", so filing it
+		//anywhere else made the next placement of the same symbol fail.
+	for (QDomElement category = root().firstChildElement("category") ;
+		 !category.isNull() ;
+		 category = category.nextSiblingElement("category")) {
+		if (category.attribute("name") == QLatin1String("import"))
+			return category;
+	}
 	return root().firstChildElement("category");
 }
 
@@ -540,6 +558,18 @@ bool XmlElementCollection::addElementDefinition(
 	return true;
 }
 
+bool XmlElementCollection::replaceElementDefinition(
+		const QString &path, const QDomElement &definition)
+{
+	auto entry = element(path);
+	auto previous = entry.firstChildElement("definition");
+	if (previous.isNull() || definition.tagName() != QLatin1String("definition"))
+		return false;
+	entry.replaceChild(m_dom_document.importNode(definition, true), previous);
+	emit elementChanged(path);
+	return true;
+}
+
 /**
 	@brief XmlElementCollection::removeElement
 	Remove the element at path path.
@@ -869,6 +899,15 @@ ElementsLocation XmlElementCollection::copyDirectory(
 		created_location.setPath(destination.projectCollectionPath() % "/" % new_dir_name);
 	}
 
+		//The symbols of the replaced directory keep their terminal uuids,
+		//see TerminalUuids::keep()
+	if (!element.isNull()) {
+		QDomElement new_dir_dom = directory(created_location.collectionPath(false));
+		if (!new_dir_dom.isNull()) {
+			TerminalUuids::keepInDirectory(element, new_dir_dom);
+		}
+	}
+
 	emit directorieAdded(created_location.collectionPath(false));
 	return created_location;
 }
@@ -914,6 +953,7 @@ ElementsLocation XmlElementCollection::copyElement(
 				    % "/" % new_elmt_name);
 	bool removed = false;
 	if (!element.isNull()) {
+		TerminalUuids::keep(element, elmt_dom);
 		element.parentNode().removeChild(element);
 		removed = true;
 	}

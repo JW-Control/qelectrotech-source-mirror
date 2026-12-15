@@ -21,6 +21,7 @@
 #include <QMargins>
 #include <QWeakPointer>
 
+class QComboBox;
 class QGraphicsItem;
 
 /**
@@ -34,6 +35,7 @@ namespace QETUtils
     void pixelSizedFont (QFont &font);
     QString fontToString (const QFont &font);
     bool fontFromString (QFont &font, const QString &description);
+	void fitLongComboList(QComboBox *combo);
 
 	/**
 		RAII counting window for the font descriptions fontFromString()
@@ -59,6 +61,7 @@ namespace QETUtils
 	};
 
 	bool sortBeginIntString(const QString &str_a, const QString &str_b);
+	bool naturalLessThan(const QString &str_a, const QString &str_b);
 
 	template <typename T>
 	QVector<QWeakPointer<T>> sharedVectorToWeak(const QVector<QSharedPointer<T>> &vector)

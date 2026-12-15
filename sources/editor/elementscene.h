@@ -17,11 +17,11 @@
 */
 #ifndef ELEMENT_SCENE_H
 #define ELEMENT_SCENE_H
-#include "../NameList/nameslist.h"
-#include "../diagramcontext.h"
-#include "../qgimanager.h"
+#include <NameList/nameslist.h>
+#include <diagramcontext.h>
+#include <qgimanager.h>
 #include "elementcontent.h"
-#include "../properties/elementdata.h"
+#include <properties/elementdata.h>
 
 #include <QtWidgets>
 #include <QtXml>
@@ -33,6 +33,8 @@ class QETElementEditor;
 class ESEventInterface;
 class QKeyEvent;
 class CustomElementGraphicPart;
+class TextResizeHandles;
+class ElementMeasureItem;
 /**
 	@brief The ElementScene class
 	This class is the canvas allowing the visual edition of an electrical element.
@@ -90,8 +92,12 @@ class ElementScene : public QGraphicsScene
 		    m_y_grid;
 
 		QPointer<CustomElementGraphicPart> m_single_selected_item;
+		QPointer<TextResizeHandles> m_text_resize_handles;
 
 		bool m_hotspot_visible = true;
+		bool m_background_frame_visible = false;
+		QRect m_fixed_frame;
+		QSizeF m_background_frame_size;
 	
 		// methods
 	public:
@@ -124,7 +130,36 @@ class ElementScene : public QGraphicsScene
 		virtual ElementContent selectedContent() const;
 		virtual void getPasteArea(const QRectF &);
 		QRectF elementSceneGeometricRect () const;
+			/// The symbol editor draws like the folio: its sheet colour,
+			/// grid and ink, the frame shown, on the grid around the
+			/// insertion point. Off by default.
+		static bool likeFolio();
+		static void setLikeFolio(bool like);
+			/// The frame written to the definition when likeFolio(): the
+			/// drawing and the origin, out to the next grid lines
+		static QRect gridFrame(const QRectF &drawing);
+			/// What a click, a selection rectangle and Select All pick
+		enum class SelectionFilter { All = 0, Drawing = 1, Texts = 2, Terminals = 3 };
+		static SelectionFilter selectionFilter();
+		static void setSelectionFilter(SelectionFilter filter);
+			/// Make the parts the filter leaves out unselectable, and
+			/// deselect them
+		void applySelectionFilter();
+			/// What the frame takes in: the parts, a terminal only by its
+			/// connection point (its marker would push the frame a grid
+			/// step past the terminal row)
+		QRectF frameDrawingRect() const;
+			/// A frame set by hand, written as it is; a null rectangle
+			/// lets the editor work it out
+		QRect fixedFrame() const { return m_fixed_frame; }
+		void setFixedFrame(const QRect &frame);
+			/// The frame the definition gets: the fixed one, else worked
+			/// out (on the grid when likeFolio())
+		QRect definitionFrame() const;
 		bool containsTerminals() const;
+		void clearMeasureItems();
+		bool hasMeasureItems() const;
+		QList<ElementMeasureItem *> measureItems() const;
 		QUndoStack &undoStack();
 		QGIManager &qgiManager();
 		static bool clipboardMayContainElement();
@@ -142,6 +177,11 @@ class ElementScene : public QGraphicsScene
 			/// not part of the drawn symbol.
 		void setHotspotVisible(bool visible) {m_hotspot_visible = visible;}
 		bool hotspotVisible() const {return m_hotspot_visible;}
+
+		bool backgroundFrameVisible() const {return m_background_frame_visible;}
+		void setBackgroundFrameVisible(bool visible);
+		QSizeF backgroundFrameSize() const {return m_background_frame_size;}
+		void setBackgroundFrameSize(const QSizeF &size);
 	
 	protected:
 		void mouseMoveEvent         (QGraphicsSceneMouseEvent *) override;
@@ -173,6 +213,7 @@ class ElementScene : public QGraphicsScene
 		void slot_editAuthorInformations();
 		void slot_editProperties();
 		void managePrimitivesGroups();
+		void manageTextResizeHandles(const QList<QGraphicsItem *> &selected_items);
 		void stackAction(ElementEditionCommand *);
 	
 	signals:
@@ -191,6 +232,8 @@ class ElementScene : public QGraphicsScene
 		void elementTypeChanged();
 		/// Signal emitted with the current cursor position (scene coordinates) on every mouse move
 		void mouseMoved(const QPointF &pos);
+		/// Signal emitted when the behavior changes, e.g. a part starts or stops being added
+		void behaviorChanged();
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(ElementScene::ItemOptions)

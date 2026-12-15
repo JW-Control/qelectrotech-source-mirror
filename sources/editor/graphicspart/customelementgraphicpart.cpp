@@ -17,8 +17,8 @@
 */
 #include "customelementgraphicpart.h"
 
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../elementscene.h"
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <editor/elementscene.h>
 
 #include <QApplication>
 #include <QRegularExpression>
@@ -507,6 +507,9 @@ void CustomElementGraphicPart::stylesToXml(QDomElement &qde) const
 	if (color != color_map.end()) { css_like_styles += color.value(); }
 
 	qde.setAttribute("style", css_like_styles);
+		//Every graphic part writes and reads its styles through this pair,
+		//so its uuid is kept here rather than in six toXml()/fromXml().
+	qde.setAttribute("uuid", m_uuid.toString());
 	qde.setAttribute("antialias", _antialiased ? "true" : "false");
 }
 
@@ -519,6 +522,13 @@ void CustomElementGraphicPart::stylesToXml(QDomElement &qde) const
 void CustomElementGraphicPart::stylesFromXml(const QDomElement &qde)
 {
 	resetStyles();
+
+		//Absent from definitions written before parts carried one: keep the
+		//fresh uuid this part was built with, and the next save persists it.
+	const QUuid uuid(qde.attribute(QStringLiteral("uuid")));
+	if (!uuid.isNull()) {
+		m_uuid = uuid;
+	}
 
 		//Get the list of pair style/value
 	QStringList styles = qde.attribute("style").split(";", Qt::SkipEmptyParts);
@@ -1352,7 +1362,7 @@ void CustomElementGraphicPart::mouseReleaseEvent(QGraphicsSceneMouseEvent *event
 	if((event->button() & Qt::LeftButton) && (flags() & QGraphicsItem::ItemIsMovable) && m_origin_pos != pos())
 	{
 		QPropertyUndoCommand *undo = new QPropertyUndoCommand(this, "pos", QVariant(m_origin_pos), QVariant(pos()));
-		undo->setText(tr("Déplacer une primitive"));
+		undo->setText(tr("Move a primitive"));
 		undo->enableAnimation();
 		elementScene()->undoStack().push(undo);
 	}

@@ -54,24 +54,8 @@ ElementsPanel::ElementsPanel(QWidget *parent) :
 	setDropIndicatorShown(true);
 	setAutoExpandDelay(1000);
 	
-	// force du noir sur une alternance de blanc (comme le schema) et de gris
-	// clair, avec du blanc sur bleu pas trop fonce pour la selection
-	//
-	// Element icons are rendered with colors read directly from each .elmt
-	// file (almost always black linework, matching printed-schematic
-	// convention) onto a transparent background -- so this view must keep
-	// a light background regardless of the OS/desktop theme, or the icons
-	// become invisible on dark themes. QAbstractItemView paints its rows
-	// using the viewport's palette, not the view's own, so the palette
-	// must be applied to both to actually take effect under every style.
-	QPalette qp = palette();
-	qp.setColor(QPalette::Text,            Qt::black);
-	qp.setColor(QPalette::Base,            Qt::white);
-	qp.setColor(QPalette::AlternateBase,   QColor("#e8e8e8"));
-	qp.setColor(QPalette::Highlight,       QColor("#678db2"));
-	qp.setColor(QPalette::HighlightedText, Qt::black);
-	setPalette(qp);
-	viewport()->setPalette(qp);
+	// Rows follow the application palette; the icons shown here come from
+	// the icon theme, which has a dark variant.
 	
 		// we handle double click on items ourselves
 	connect(this, &ElementsPanel::itemDoubleClicked, this, &ElementsPanel::slot_doubleClick);
@@ -170,20 +154,31 @@ QTreeWidgetItem *ElementsPanel::addProject(QETProject *project,
 									   qtwi_project
 	);
 
+		// the folios' rows, in project order: some may sit under folio
+		// group rows (#1878 C9)
+	const QList<QTreeWidgetItem *> folio_items =
+			childItems(qtwi_project, QET::Diagram, true);
+
 	if (first_add){
 		qtwi_project -> setExpanded(true);
-		// on adding an project select first diagram
-		setCurrentItem(qtwi_project -> child(0));
-		qtwi_project -> child(0)->setSelected(true);
+			// folio group rows open too: they were made before the
+			// project's row was in the tree, where expanding does nothing
+		for (QTreeWidgetItem *group_qtwi :
+			 childItems(qtwi_project, QET::FolioGroup, true))
+			group_qtwi -> setExpanded(true);
+		// on adding a project select first diagram, once the project item is attached
+		if (qtwi_project -> treeWidget() && !folio_items.isEmpty()) {
+			setCurrentItem(folio_items.first());
+			folio_items.first()->setSelected(true);
+		}
 	}
 	else {
 		// 2. Check whether we can restore the previous selection
 		bool restored = false;
 		if (current_diagram) {
-			// Browse the children of the project node to find our diagram
-			for (int i = 0; i < qtwi_project->childCount(); ++i) {
-				QTreeWidgetItem *child = qtwi_project->child(i);
-				if (child->type() == QET::Diagram && valueForItem<Diagram *>(child) == current_diagram) {
+			// Browse the folios of the project node to find our diagram
+			for (QTreeWidgetItem *child : folio_items) {
+				if (valueForItem<Diagram *>(child) == current_diagram) {
 					setCurrentItem(child);
 					child->setSelected(true);
 					restored = true;
@@ -193,10 +188,10 @@ QTreeWidgetItem *ElementsPanel::addProject(QETProject *project,
 		}
 
 		// 3. Fallback: Only if NOTHING could be restored (e.g., actually adding a new page)
-		if (!restored && qtwi_project->childCount() >= 2) {
+		if (!restored && !folio_items.isEmpty()) {
 			// on adding an diagram to project select the last diagram
-			setCurrentItem(qtwi_project->child(qtwi_project->childCount()-2));
-			qtwi_project->child(qtwi_project->childCount()-2)->setSelected(true);
+			setCurrentItem(folio_items.last());
+			folio_items.last()->setSelected(true);
 		}
 	}
 
@@ -206,7 +201,7 @@ QTreeWidgetItem *ElementsPanel::addProject(QETProject *project,
 		}
 	}
 
-	qtwi_project -> setStatusTip(0, tr("Double-cliquez pour réduire ou développer ce projet", "Status tip"));
+	qtwi_project -> setStatusTip(0, tr("Double-click to collapse or expand this project", "Status tip"));
 
 	return(qtwi_project);
 }
@@ -222,8 +217,8 @@ QTreeWidgetItem *ElementsPanel::updateTemplatesCollectionItem(
 						      options,
 						      freshly_created);
 	if (tbt_collection && tbt_collection -> parentProject()) {
-		tbtc_qtwi -> setText(0, tr("Cartouches embarqués"));
-		tbtc_qtwi -> setStatusTip(0, tr("Double-cliquez pour réduire ou développer cette collection de cartouches embarquée", "Status tip"));
+		tbtc_qtwi -> setText(0, tr("Embedded title blocks"));
+		tbtc_qtwi -> setStatusTip(0, tr("Double-click to collapse or expand this embedded title blocks collection", "Status tip"));
 	}
 	return(tbtc_qtwi);
 }
@@ -240,7 +235,7 @@ QTreeWidgetItem *ElementsPanel::updateTemplateItem(
 				freshly_created);
 	item -> setStatusTip(
 		0,
-		tr("Glissez-déposez ce modèle de cartouche sur un folio pour l'y appliquer.",
+		tr("Drag and drop this title block template onto a sheet to apply it.",
 		   "Status tip displayed when selecting a title block template"
 		)
 	);
@@ -271,32 +266,32 @@ bool ElementsPanel::matchesFilter(const QTreeWidgetItem *item,
 */
 void ElementsPanel::reload()
 {
-	QIcon system_icon(":/ico/16x16/qet.png");
-	QIcon company_icon(":/ico/16x16/go-company.png");
-	QIcon user_icon(":/ico/16x16/go-home.png");
+	QIcon system_icon = QIcon::fromTheme("qet");
+	QIcon company_icon = QET::Icons::Company;
+	QIcon user_icon = QIcon::fromTheme("go-home");
 
 	// load the common title block templates collection
 	TitleBlockTemplatesCollection *common_tbt_collection = QETApp::commonTitleBlockTemplatesCollection();
 	common_tbt_collection_item_ = addTemplatesCollection(common_tbt_collection, invisibleRootItem());
 	common_tbt_collection_item_ -> setIcon(0, system_icon);
-	common_tbt_collection_item_ -> setStatusTip(0, tr("Double-cliquez pour réduire ou développer la collection de cartouches QElectroTech", "Status tip"));
-	common_tbt_collection_item_ -> setWhatsThis(0, tr("Ceci est la collection de cartouches fournie avec QElectroTech. Installée en tant que composant système, vous ne pouvez normalement pas la personnaliser.", "\"What's this\" tip"));
+	common_tbt_collection_item_ -> setStatusTip(0, tr("Double-click to collapse or expand the QElectrotech title blocks collection", "Status tip"));
+	common_tbt_collection_item_ -> setWhatsThis(0, tr("This is the title blocks collection provided along with QElectroTech. Installed as a system component, you normally cannot customize it.", "\"What's this\" tip"));
 	if (first_reload_) common_tbt_collection_item_ -> setExpanded(true);
 	
 	// load the company title block templates collection
 	TitleBlockTemplatesCollection *company_tbt_collection = QETApp::companyTitleBlockTemplatesCollection();
 	company_tbt_collection_item_ = addTemplatesCollection(company_tbt_collection, invisibleRootItem());
 	company_tbt_collection_item_ -> setIcon(0, company_icon);
-	company_tbt_collection_item_ -> setStatusTip(0, tr("Double-cliquez pour réduire ou développer la collection company de cartouches", "Status tip"));
-	company_tbt_collection_item_ -> setWhatsThis(0, tr("Ceci est la collection company de cartouches -- utilisez-la pour créer, stocker et éditer vos propres cartouches.", "\"What's this\" tip"));
+	company_tbt_collection_item_ -> setStatusTip(0, tr("Double-click to collapse or expand the title block company collection", "Status tip"));
+	company_tbt_collection_item_ -> setWhatsThis(0, tr("This is the title block company collection -- use it to create, store and edit your own title blocks.", "\"What's this\" tip"));
 	if (first_reload_) company_tbt_collection_item_ -> setExpanded(true);
 
 	// load the custom title block templates collection
 	TitleBlockTemplatesCollection *custom_tbt_collection = QETApp::customTitleBlockTemplatesCollection();
 	custom_tbt_collection_item_ = addTemplatesCollection(custom_tbt_collection, invisibleRootItem());
 	custom_tbt_collection_item_ -> setIcon(0, user_icon);
-	custom_tbt_collection_item_ -> setStatusTip(0, tr("Double-cliquez pour réduire ou développer votre collection personnelle de cartouches", "Status tip"));
-	custom_tbt_collection_item_ -> setWhatsThis(0, tr("Ceci est votre collection personnelle de cartouches -- utilisez-la pour créer, stocker et éditer vos propres cartouches.", "\"What's this\" tip"));
+	custom_tbt_collection_item_ -> setStatusTip(0, tr("Double-click to collapse or expand your own title blocks collection", "Status tip"));
+	custom_tbt_collection_item_ -> setWhatsThis(0, tr("This is your custom title blocks collection -- use it to create, store and edit your own title blocks.", "\"What's this\" tip"));
 	if (first_reload_) custom_tbt_collection_item_ -> setExpanded(true);
 	
 	// add projects
@@ -436,10 +431,20 @@ void ElementsPanel::projectWasOpened(QETProject *project) {
 	@param project Projet a enlever du panel
 */
 void ElementsPanel::projectWasClosed(QETProject *project) {
-	if (QTreeWidgetItem *item_to_remove = itemForProject(project)) {
-		GenericPanel::deleteItem(item_to_remove);
-		projects_to_display_.remove(project);
+		//Stop listening to the project and its sheets: the project still
+		//emits while it is torn down (setModified() ->
+		//projectInformationsChanged()), which put its item back, with items
+		//for sheets about to be freed
+	if (project) {
+		disconnect(project, nullptr, this, nullptr);
+		disconnect(project->embeddedTitleBlockTemplatesCollection(), nullptr, this, nullptr);
 	}
+	if (QTreeWidgetItem *item_to_remove = itemForProject(project)) {
+		for (QTreeWidgetItem *sheet : childItems(item_to_remove, QET::Diagram, true))
+			disconnect(valueForItem<Diagram *>(sheet), nullptr, this, nullptr);
+		GenericPanel::deleteItem(item_to_remove);
+	}
+	projects_to_display_.remove(project);
 	emit(panelContentChanged());
 }
 
@@ -517,7 +522,8 @@ void ElementsPanel::requestForItem(QTreeWidgetItem *clickedItem)
 	if(clickedItem->type() == QET::Diagram){
 		Diagram *diagram = valueForItem<Diagram *>(clickedItem);
 			// if we click on diagramItem in annother project we need the other project
-		emit(requestForProject(projectForItem(clickedItem->parent())));
+		//(its row may sit under a folio group row, not the project's)
+		emit(requestForProject(diagram->project()));
 			// required for keyPressEvent
 			// after emit the focus is on the diagram editor, we put it back to elementsPanel
 		this->setFocus();

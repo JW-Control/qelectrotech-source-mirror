@@ -16,11 +16,12 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "elementtextitemgroup.h"
-#include "../qetproject.h"
-#include "../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../diagram.h"
-#include "../qetapp.h"
-#include "../undocommand/addelementtextcommand.h"
+#include <shownkinds.h>
+#include <qetproject.h>
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <diagram.h>
+#include <qetapp.h>
+#include <undocommand/addelementtextcommand.h>
 #include "crossrefitem.h"
 #include "dynamicelementtextitem.h"
 #include "element.h"
@@ -53,12 +54,62 @@ ElementTextItemGroup::ElementTextItemGroup(const QString &name,
 	m_name(name),
 	m_parent_element(parent)
 {
+	ShownKinds::tag(this, ShownKinds::SymbolTexts);
 	setFlags(QGraphicsItem::ItemIsSelectable
 		 | QGraphicsItem::ItemIsMovable);
 	connect(parent,
 		&Element::linkedElementChanged,
 		this,
 		&ElementTextItemGroup::updateXref);
+	if(parent->diagram())
+		m_project_xref_connection = connect(
+			parent->diagram()->project(),
+			&QETProject::XRefPropertiesChanged,
+			this,
+			&ElementTextItemGroup::updateXref);
+		//undo() puts a deleted folio back, and with it a master or a
+		//report this group draws: nothing else tells it to look again
+	if(parent->diagram())
+		connect(
+			parent->diagram()->project(),
+			&QETProject::diagramAdded,
+			this,
+			&ElementTextItemGroup::updateXref);
+}
+
+/**
+	@brief ElementTextItemGroup::itemChange
+	The group is very often built while its element is not on a scene yet
+	(project or element loading): the connection to the project was then
+	impossible and the first updateXref() ran without a diagram, so the
+	cross ref of a master waiting for its slaves stayed invisible until an
+	unrelated settings change happened to refresh it. Do both here, the
+	moment the group really reaches the scene.
+	@param change
+	@param value
+	@return
+*/
+QVariant ElementTextItemGroup::itemChange(
+		QGraphicsItem::GraphicsItemChange change,
+		const QVariant &value)
+{
+	if (change == QGraphicsItem::ItemSceneHasChanged)
+	{
+		if (m_parent_element
+		    && m_parent_element->diagram()
+		    && m_parent_element->diagram()->project())
+		{
+			QETProject *project = m_parent_element->diagram()->project();
+			if (!m_project_xref_connection)
+				m_project_xref_connection = connect(
+						project,
+						&QETProject::XRefPropertiesChanged,
+						this,
+						&ElementTextItemGroup::updateXref);
+			updateXref();
+		}
+	}
+	return QGraphicsItemGroup::itemChange(change, value);
 }
 
 ElementTextItemGroup::~ElementTextItemGroup()
@@ -76,6 +127,12 @@ void ElementTextItemGroup::addToGroup(QGraphicsItem *item)
 		if((item->rotation() != rotation()) && !m_block_alignment_update)
 			item->setRotation(rotation());
 		
+			//On a mirrored element, QGraphicsItemGroup::addToGroup() would
+			//fold the mirror that keeps the text and this group readable
+			//(Element::keepReadable()) into the text's transform. The group
+			//gets its own back from updateAlignment().
+		item->resetTransform();
+		resetTransform();
 		QGraphicsItemGroup::addToGroup(item);
 		updateAlignment();
 		
@@ -110,6 +167,7 @@ void ElementTextItemGroup::addToGroup(QGraphicsItem *item)
 */
 void ElementTextItemGroup::removeFromGroup(QGraphicsItem *item)
 {
+	resetTransform(); //See addToGroup(), given back by updateAlignment()
 	QGraphicsItemGroup::removeFromGroup(item);
 	//the item transformation is not reset, we must do it ourselves,
 	// because for example if the group rotation is 45°
@@ -119,6 +177,8 @@ void ElementTextItemGroup::removeFromGroup(QGraphicsItem *item)
 	item->resetTransform();
 	item->setRotation(this->rotation());
 	item->setFlag(QGraphicsItem::ItemIsSelectable, true);
+	if (m_parent_element)
+		m_parent_element->keepReadable(item);
 	updateAlignment();
 	
 	if(DynamicElementTextItem *deti = qgraphicsitem_cast<DynamicElementTextItem *>(item))
@@ -145,6 +205,72 @@ void ElementTextItemGroup::removeFromGroup(QGraphicsItem *item)
 		
 		updateXref();
 	}
+}
+
+/**
+	@brief ElementTextItemGroup::anchorX
+	@param width : the width of the group's texts
+	@return where, along the group, the point it is aligned on lies
+*/
+qreal ElementTextItemGroup::anchorX(qreal width) const
+{
+	if (m_alignment == Qt::AlignRight)
+		return width;
+	if (m_alignment == Qt::AlignVCenter)
+		return width / 2;
+	return 0;
+}
+
+/**
+	@brief ElementTextItemGroup::layoutAnchor
+	Where the point the group is aligned on lay at its last layout, read
+	from a text whose width has not changed since: that text still stands
+	where the layout put it. The text that grew or shrank cannot tell, and
+	neither can a text read from the file whose content is filled in only
+	after the group was read (an element's label): its width then differs.
+	@param anchor : the point, in the parent's coordinates
+	@return false when the group is not aligned right or centred, its
+	alignment changed since the last layout (it is then laid out on the
+	new alignment where it stands, as before), its texts are not the ones
+	laid out last time (a group being built), or every one of them
+	changed: the group then keeps its position.
+*/
+bool ElementTextItemGroup::layoutAnchor(QPointF *anchor) const
+{
+	if (m_alignment != Qt::AlignRight && m_alignment != Qt::AlignVCenter)
+		return false;
+	if (m_alignment != m_layout_alignment)
+		return false;
+	const QList<DynamicElementTextItem *> texts = this->texts();
+	if (texts.size() < 2 || texts.size() != m_layout_widths.size())
+		return false;
+	for (DynamicElementTextItem *text : texts)
+		if (!m_layout_widths.contains(text))
+			return false;
+
+	for (DynamicElementTextItem *text : texts)
+	{
+		const qreal width = text->boundingRect().width();
+		if (!qFuzzyCompare(m_layout_widths.value(text), width))
+			continue;
+		const qreal x = text->pos().x() + (m_alignment == Qt::AlignRight ? width : width / 2);
+		*anchor = mapToParent(QPointF(x, 0));
+		return true;
+	}
+	return false;
+}
+
+/**
+	@brief ElementTextItemGroup::rememberLayout
+	Keep the width each text has now and the alignment, so that the next
+	layout can find where the group's alignment point was.
+*/
+void ElementTextItemGroup::rememberLayout()
+{
+	m_layout_alignment = m_alignment;
+	m_layout_widths.clear();
+	for (DynamicElementTextItem *text : texts())
+		m_layout_widths.insert(text, text->boundingRect().width());
 }
 
 /**
@@ -189,6 +315,17 @@ void ElementTextItemGroup::updateAlignment()
 	prepareGeometryChange();
 	
 	QList <DynamicElementTextItem *> texts = this->texts();
+
+		//The point the group is aligned on -- its right edge when aligned
+		//right, its middle when centred -- stays where it is when a text
+		//grows or shrinks, as a reference point does: the group grows away
+		//from it.
+	QPointF anchor_before;
+	const bool keep_anchor = layoutAnchor(&anchor_before);
+
+		//The mirror of a mirrored element's group depends on the size of
+		//the group: drop it while the texts are laid out, set it back after
+	resetTransform();
 	
 	qreal rotation_ = rotation();
 	
@@ -259,11 +396,33 @@ void ElementTextItemGroup::updateAlignment()
 	
 		//Restore the rotation
 	setRotation(rotation_);
+	if (m_parent_element)
+		m_parent_element->keepReadable(this);
+
+	if (keep_anchor)
+	{
+		qreal width = 0;
+		for (QGraphicsItem *item : texts)
+			width = qMax(width, item->boundingRect().width());
+		const QPointF anchor_after = mapToParent(QPointF(anchorX(width), 0));
+		if (anchor_after != anchor_before)
+			setPos(pos() + anchor_before - anchor_after);
+	}
+	rememberLayout();
 	
 	if(m_Xref_item)
 		m_Xref_item->autoPos();
 	if(m_slave_Xref_item)
-		adjustSlaveXrefPos();
+	{
+		int slave_offset = 0;
+		Element *master_elmt = m_parent_element->linkedElements().isEmpty()
+			? nullptr : m_parent_element->linkedElements().first();
+		if (master_elmt && m_parent_element->diagram()) {
+			XRefProperties xrp = m_parent_element->diagram()->project()->defaultXRefProperties(master_elmt->kindInformations()["type"].toString());
+			slave_offset = xrp.slaveOffset();
+		}
+		adjustSlaveXrefPos(slave_offset);
+	}
 	if(m_hold_to_bottom_of_page)
 		autoPos();
 }
@@ -305,6 +464,7 @@ void ElementTextItemGroup::setHoldToBottomPage(bool hold)
 		setFlag(QGraphicsItem::ItemIsMovable, false);
 		connect(m_parent_element, &Element::yChanged, this, &ElementTextItemGroup::autoPos);
 		connect(m_parent_element, &Element::rotationChanged, this, &ElementTextItemGroup::autoPos);
+		connect(m_parent_element, &Element::mirrorChanged, this, &ElementTextItemGroup::autoPos);
 		if(m_parent_element->linkType() == Element::Master)
 		{
 			//We use timer to let the time of the parent element
@@ -312,9 +472,12 @@ void ElementTextItemGroup::setHoldToBottomPage(bool hold)
 			// before updating the position of this group
 			//because the position of this group is related
 			// to the size of the parent element Xref
+			//this is the context of both connections, so they go
+			//when the group is deleted: the project outlives it.
 			m_linked_changed_timer = connect(
 						m_parent_element,
 						&Element::linkedElementChanged,
+						this,
 						[this]()
 			{QTimer::singleShot(200,
 					    this,
@@ -324,6 +487,7 @@ void ElementTextItemGroup::setHoldToBottomPage(bool hold)
 				m_XrefChanged_timer = connect(
 							m_parent_element->diagram()->project(),
 							&QETProject::XRefPropertiesChanged,
+							this,
 							[this]()
 				{QTimer::singleShot(200,
 						    this,
@@ -339,6 +503,8 @@ void ElementTextItemGroup::setHoldToBottomPage(bool hold)
 		disconnect(m_parent_element, &Element::yChanged,
 			   this, &ElementTextItemGroup::autoPos);
 		disconnect(m_parent_element, &Element::rotationChanged,
+			   this, &ElementTextItemGroup::autoPos);
+		disconnect(m_parent_element, &Element::mirrorChanged,
 			   this, &ElementTextItemGroup::autoPos);
 		if(m_parent_element->linkType() == Element::Master)
 		{
@@ -489,6 +655,8 @@ void ElementTextItemGroup::fromXml(QDomElement &dom_element)
 				parentElement()->addTextToGroup(deti, this);
 		}
 		m_block_alignment_update = false;
+			//As read: the next change keeps the group's alignment point
+		rememberLayout();
 	}
 }
 
@@ -574,6 +742,10 @@ QRectF ElementTextItemGroup::boundingRect() const
 void ElementTextItemGroup::setRotation(qreal angle)
 {	
 	QGraphicsItemGroup::setRotation(angle);
+		//On a mirrored element, the mirror that keeps this group readable
+		//is about the centre of its turned box
+	if (m_parent_element)
+		m_parent_element->keepReadable(this);
 	emit rotationChanged(angle);
 }
 
@@ -603,6 +775,16 @@ void ElementTextItemGroup::setPos(qreal x, qreal y)
 */
 void ElementTextItemGroup::mousePressEvent(QGraphicsSceneMouseEvent *event)
 {	
+		//Belonging to its symbol (the selection filter): the symbol is
+		//picked and moved, unless Shift is held, as for a text of a symbol
+	m_move_parent = parentElement()
+					&& Diagram::filterPick(this) == Diagram::FilterPick::Owner
+					&& !(event->modifiers() & Qt::ShiftModifier);
+	if (m_move_parent) {
+		parentElement()->mousePressEvent(event);
+		return;
+	}
+
 	if(event->button() == Qt::LeftButton)
 	{
 		m_first_move = true;
@@ -619,6 +801,10 @@ void ElementTextItemGroup::mousePressEvent(QGraphicsSceneMouseEvent *event)
 */
 void ElementTextItemGroup::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 {
+	if (m_move_parent) {
+		parentElement()->mouseMoveEvent(event);
+		return;
+	}
 	if((event->buttons() & Qt::LeftButton) && (flags() & ItemIsMovable))
 	{
 		if(diagram() && m_first_move)
@@ -638,7 +824,7 @@ void ElementTextItemGroup::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 		button_down_parent_pos = mapToParent(mapFromScene(event->buttonDownScenePos(Qt::LeftButton)));
 		
 		QPointF new_pos = m_initial_position + current_parent_pos - button_down_parent_pos;
-		event->modifiers() == Qt::ControlModifier ? setPos(new_pos) : setPos(Diagram::snapToGrid(new_pos));
+		event->modifiers() == Qt::ControlModifier ? setPos(new_pos) : setPos(Diagram::snapToTextGrid(new_pos, this));
 		
 		if(diagram())
 			diagram()->elementTextsMover().continueMovement(event);
@@ -656,6 +842,10 @@ void ElementTextItemGroup::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 */
 void ElementTextItemGroup::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 {
+	if (m_move_parent) {
+		parentElement()->mouseReleaseEvent(event);
+		return;
+	}
 	if(diagram())
 	{
 		diagram()->elementTextsMover().endMovement();
@@ -670,6 +860,10 @@ void ElementTextItemGroup::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 void ElementTextItemGroup::mouseDoubleClickEvent(
 		QGraphicsSceneMouseEvent *event)
 {
+	if (parentElement() && Diagram::filterPick(this) == Diagram::FilterPick::Owner) {
+		parentElement()->mouseDoubleClickEvent(event);
+		return;
+	}
 	if(m_slave_Xref_item)
 	{
 		if(m_slave_Xref_item->boundingRect().contains(mapToItem(m_slave_Xref_item, event->pos())))
@@ -758,13 +952,13 @@ void ElementTextItemGroup::updateXref()
 	{
 		QETProject *project = m_parent_element->diagram()->project();
 		
-		if(m_parent_element->linkType() == Element::Master &&
-		   !m_parent_element->linkedElements().isEmpty())
+		if(m_parent_element->linkType() == Element::Master)
 		{
-			
-			XRefProperties xrp = project->defaultXRefProperties(m_parent_element->kindInformations()["type"].toString());
-			
-			if(xrp.snapTo() == XRefProperties::Label)
+			XRefProperties xrp = CrossRefItem::propertiesFor(m_parent_element);
+
+			if(xrp.snapTo() == XRefProperties::Label &&
+			   (!m_parent_element->linkedElements().isEmpty()
+			    || CrossRefItem::showAllConfiguredSlaves(m_parent_element, xrp)))
 			{
 					//At least one text owned by this group must be set with
 					//textFrom -> element info and element info name -> label
@@ -786,18 +980,55 @@ void ElementTextItemGroup::updateXref()
 				!m_parent_element->linkedElements().isEmpty())
 		{
 			Element *master_elmt = m_parent_element->linkedElements().first();
+			XRefProperties xrp = project->defaultXRefProperties(master_elmt->kindInformations()["type"].toString());
+
+			//Champ de texte: store xref in element informations
+			if(xrp.getXrefPos() == Qt::AlignHCenter)
+			{
+				for(DynamicElementTextItem *deti : texts())
+				{
+					if(deti->textFrom() == DynamicElementTextItem::ElementInfo && deti->infoName() == "xref")
+					{
+						QString xref_label = xrp.slaveLabel();
+						autonum::sequentialNumbers seq_copy = master_elmt->sequenceStruct();
+						xref_label = autonum::AssignVariables::formulaToLabel(xref_label, seq_copy, master_elmt->diagram(), master_elmt, nullptr, m_parent_element->diagram());
+
+						DiagramContext dc = m_parent_element->elementInformations();
+						if(dc.value("xref").toString() != xref_label)
+						{
+							dc.addValue("xref", xref_label);
+							m_parent_element->setElementInformations(dc);
+						}
+
+						//Set up connections for future updates
+						if(m_update_slave_Xref_connection.isEmpty())
+						{
+							m_update_slave_Xref_connection << connect(master_elmt, &Element::xChanged,                       this, &ElementTextItemGroup::updateXref);
+							m_update_slave_Xref_connection << connect(master_elmt, &Element::yChanged,                       this, &ElementTextItemGroup::updateXref);
+							m_update_slave_Xref_connection << connect(master_elmt, &Element::elementInfoChange,              this, &ElementTextItemGroup::updateXref);
+							m_update_slave_Xref_connection << connect(project,     &QETProject::projectDiagramsOrderChanged, this, &ElementTextItemGroup::updateXref);
+							m_update_slave_Xref_connection << connect(project,     &QETProject::diagramRemoved,              this, &ElementTextItemGroup::updateXref);
+							m_update_slave_Xref_connection << connect(project,     &QETProject::XRefPropertiesChanged,       this, &ElementTextItemGroup::updateXref);
+						}
+						return;
+					}
+				}
+				//No "xref" text found: fall through to cleanup
+			}
+
 			for(DynamicElementTextItem *deti : texts())
 			{
 				if((deti->textFrom() == DynamicElementTextItem::ElementInfo && deti->infoName() == "label") ||
 				   (deti->textFrom() == DynamicElementTextItem::CompositeText && deti->compositeText().contains("%{label")))
 				{
-					XRefProperties xrp = project->defaultXRefProperties(master_elmt->kindInformations()["type"].toString());
 					QString xref_label = xrp.slaveLabel();
-					xref_label = autonum::AssignVariables::formulaToLabel(xref_label, master_elmt->rSequenceStruct(), master_elmt->diagram(), master_elmt);
+					autonum::sequentialNumbers seq_copy = master_elmt->sequenceStruct();
+					xref_label = autonum::AssignVariables::formulaToLabel(xref_label, seq_copy, master_elmt->diagram(), master_elmt, nullptr, m_parent_element->diagram());
 					
 					if(!m_slave_Xref_item)
 					{
 						m_slave_Xref_item = new QGraphicsTextItem(xref_label, this);
+						ShownKinds::tag(m_slave_Xref_item, ShownKinds::CrossReferences);
 						m_slave_Xref_item->setFont(QETApp::diagramTextsFont(5));
 						
 						m_update_slave_Xref_connection << connect(master_elmt, &Element::xChanged,                       this, &ElementTextItemGroup::updateXref);
@@ -810,7 +1041,7 @@ void ElementTextItemGroup::updateXref()
 					else
 						m_slave_Xref_item->setPlainText(xref_label);
 					
-					adjustSlaveXrefPos();
+					adjustSlaveXrefPos(xrp.slaveOffset());
 					return;
 				}
 			}
@@ -825,19 +1056,70 @@ void ElementTextItemGroup::updateXref()
 		delete m_Xref_item;
 		m_Xref_item = nullptr;	
 	}
+		//Take the connections with them, the way
+		//DynamicElementTextItem::clearFormulaConnection() does:
+		//emptying this list leaves them running, and the next
+		//registration would be a second one
+	for(const QMetaObject::Connection& c : m_update_slave_Xref_connection)
+		disconnect(c);
+	m_update_slave_Xref_connection.clear();
+
 	if(m_slave_Xref_item)
 	{
 		delete m_slave_Xref_item;
 		m_slave_Xref_item = nullptr;
-		m_update_slave_Xref_connection.clear();
+
+		//If position changed to Champ de texte, store xref in element info
+		if(m_parent_element->linkType() == Element::Slave &&
+		   !m_parent_element->linkedElements().isEmpty() &&
+		   m_parent_element->diagram())
+		{
+			Element *master_elmt = m_parent_element->linkedElements().first();
+			if(master_elmt)
+			{
+				XRefProperties xrp = m_parent_element->diagram()->project()->defaultXRefProperties(master_elmt->kindInformations()["type"].toString());
+				if(xrp.getXrefPos() == Qt::AlignHCenter)
+				{
+					QString xref_label = xrp.slaveLabel();
+					autonum::sequentialNumbers seq_copy = master_elmt->sequenceStruct();
+					xref_label = autonum::AssignVariables::formulaToLabel(xref_label, seq_copy, master_elmt->diagram(), master_elmt, nullptr, m_parent_element->diagram());
+
+					DiagramContext dc = m_parent_element->elementInformations();
+					if(dc.value("xref").toString() != xref_label)
+					{
+						dc.addValue("xref", xref_label);
+						m_parent_element->setElementInformations(dc);
+					}
+				}
+			}
+		}
+	}
+
+	//Remove stale "xref" from elementInformations when no longer needed
+	if(m_parent_element->linkType() == Element::Slave &&
+	   m_parent_element->diagram())
+	{
+		for(DynamicElementTextItem *deti : texts())
+		{
+			if(deti->textFrom() == DynamicElementTextItem::ElementInfo && deti->infoName() == "xref")
+			{
+				DiagramContext dc = m_parent_element->elementInformations();
+				if(!dc.value("xref").toString().isEmpty())
+				{
+					dc.remove("xref");
+					m_parent_element->setElementInformations(dc);
+				}
+				break;
+			}
+		}
 	}
 }
 
-void ElementTextItemGroup::adjustSlaveXrefPos()
+void ElementTextItemGroup::adjustSlaveXrefPos(int slave_offset)
 {
 	QRectF r = boundingRect();
 	QPointF pos(r.center().x() - m_slave_Xref_item->boundingRect().width()/2,
-				r.bottom());
+				r.bottom() + slave_offset);
 	m_slave_Xref_item->setPos(pos);
 }
 
@@ -851,7 +1133,7 @@ void ElementTextItemGroup::autoPos()
 			return;
 		
 		MasterElement *master = static_cast<MasterElement *>(m_parent_element);
-		XRefProperties xrp = diagram()->project()->defaultXRefProperties(master->kindInformations()["type"].toString());
+		XRefProperties xrp = CrossRefItem::propertiesFor(master);
 		if(xrp.snapTo() == XRefProperties::Bottom)
 		{
 			QRectF rectXref = master->XrefBoundingRect();

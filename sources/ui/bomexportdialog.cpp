@@ -17,14 +17,17 @@
 */
 #include "bomexportdialog.h"
 
-#include "../dataBase/ui/elementquerywidget.h"
-#include "../qetapp.h"
-#include "../qetinformation.h"
-#include "../qetproject.h"
+#include <dataBase/ui/elementquerywidget.h>
+#include <bomexport.h>
+#include <qetapp.h>
+#include <qetinformation.h>
+#include <qetproject.h>
 #include "ui_bomexportdialog.h"
 
+#include <qet.h>
 #include <QMessageBox>
 #include <QSqlError>
+#include <QSqlQueryModel>
 #include <QSqlRecord>
 
 /**
@@ -38,11 +41,18 @@ BOMExportDialog::BOMExportDialog(QETProject *project, QWidget *parent) :
 	m_project(project)
 {
 	ui->setupUi(this);
+	QET::trackDialogGeometry(this);
 
 	m_query_widget = new ElementQueryWidget(this);
 	ui->m_main_layout->insertWidget(0, m_query_widget);
-		//By default format as bom is clicked
-	on_m_format_as_bom_clicked(true);
+	m_query_widget->setQuery(BomExport::defaultQuery());
+		//The contact blocks are parts of their own, as in the command line
+		//export; unchecking "Contacts esclaves" leaves them out.
+	m_query_widget->setSlavesIncluded(true);
+	on_m_format_as_bom_clicked(false);
+
+	m_preview_model = new QSqlQueryModel(this);
+	ui->m_preview_table->setModel(m_preview_model);
 }
 
 /**
@@ -65,92 +75,70 @@ int BOMExportDialog::exec()
 			//save in csv file in same directory as project by default
 		QString dir = m_project->currentDir();
 		if (dir.isEmpty()) dir = QETApp::documentDir();
-		QString file_name = dir % "/" % tr("nomenclature_") % QString(m_project ->title() % ".csv");
-		QString file_path = QFileDialog::getSaveFileName(this, tr("Enregister sous... "), file_name, tr("Fichiers csv (*.csv)"));
-		QFile file(file_path);
+		QString file_name = dir % "/" % tr("parts list_") % QString(m_project ->title() % ".csv");
+		QString file_path = QFileDialog::getSaveFileName(this, tr("Save As... "), file_name, tr("Files csv (*.csv)"));
 		if (!file_path.isEmpty())
 		{
-			if (QFile::exists(file_path ))
-			{
-				// if file already exist -> delete it
-				if (!QFile::remove(file_path) )
-				{
-					QMessageBox::critical(this, tr("Erreur"),
-										  tr("Impossible de remplacer le fichier!\n\n")+
-										  "Destination : "+file_path+"\n");
-				}
-			}
-			if (file.open(QIODevice::WriteOnly | QIODevice::Text))
-			{
-				QTextStream stream(&file);
-				stream << getBom() << &Qt::endl(stream);
+			QString error;
+			const auto csv = getBom(&error);
+			if (!error.isEmpty() || !BomExport::writeCsv(file_path, csv, &error)) {
+				QMessageBox::critical(
+						this, tr("Error"),
+						tr("Unable to save the parts list to %1.\n%2")
+								.arg(file_path, error));
 			}
 		}
 	}
 	return r;
 }
 
-QString BOMExportDialog::getBom()
+QByteArray BOMExportDialog::getBom(QString *error)
 {
+	if (error) {
+		error->clear();
+	}
 	m_project->dataBase()->updateDB();
-	auto query_ = m_project->dataBase()->newQuery(m_query_widget->queryStr());
-	QString return_string;
+	QString rejection;
+	auto query_ = m_project->dataBase()->newQuery(currentQuery(), &rejection);
+
+	if (!rejection.isEmpty()) {
+		if (error) {
+			*error = rejection;
+		}
+		return {};
+	}
 
 	if (!query_.exec()) {
 		qDebug() << "BOMExportDialog::getBom : query errir : " << query_.lastError();
+		if (error) {
+			*error = query_.lastError().text();
+		}
+		return {};
 	}
-	else
+
+	QStringList header_names;
+	if (ui->m_include_headers->isChecked())
 	{
-			//HEADERS
-		if (ui->m_include_headers)
+		const auto record_ = query_.record();
+		for (int i = 0; i < record_.count(); ++i)
 		{
-			auto record_ = query_.record();
-			QStringList header_name;
-			for (auto i=0 ; i<record_.count() ; ++i)
-			{
-				auto field_name = record_.fieldName(i);
-
-				qDebug() << "field name = " << field_name;
-				if (field_name == "position") {
-					header_name << tr("Position");
-				} else if (field_name == "diagram_position") {
-					header_name << tr("Position du folio");
-				} else if (field_name == "designation_qty") {
-					header_name << tr("Quantité numéro d'article", "Special field with name : designation quantity");
-				} else {
-					header_name << QETInformation::translatedInfoKey(field_name);
-					if (header_name.isEmpty()) {
-						header_name << field_name;
-					}
-				}
-
+			const auto field_name = record_.fieldName(i);
+			if (field_name == QLatin1String("position")) {
+				header_names << tr("Position");
+			} else if (field_name == QLatin1String("diagram_position")) {
+				header_names << tr("Sheet position");
+			} else if (field_name == QLatin1String("designation_qty")) {
+				header_names << tr("Designation quantity", "Special field with name : designation quantity");
+			} else if (ui->m_group_parts->isChecked() && groupedHeader(field_name) != field_name) {
+				header_names << groupedHeader(field_name);
+			} else {
+				const auto translated = QETInformation::translatedInfoKey(field_name);
+				header_names << (translated.isEmpty() ? field_name : translated);
 			}
-			return_string = header_name.join(";") % "\n";
-		}
-
-			//ROWS
-		while (query_.next())
-		{
-			auto i=0;
-			QStringList values;
-			while (query_.value(i).isValid())
-			{
-				auto date = query_.value(i).toDate();
-				if (!date.isNull()) {
-					values << QLocale::system().toString(query_.value(i).toDate(), QLocale::ShortFormat);
-				} else {
-					values << query_.value(i).toString();
-				}
-				++i;
-			}
-
-			return_string += values.join(";") % "\n";
-			values.clear();
 		}
 	}
-
-	qDebug() << return_string;
-	return return_string;
+	return BomExport::toCsv(
+			query_, header_names, ui->m_include_headers->isChecked());
 }
 
 /**
@@ -160,4 +148,99 @@ QString BOMExportDialog::getBom()
 void BOMExportDialog::on_m_format_as_bom_clicked(bool checked) {
 	m_query_widget->setGroupBy("designation", checked);
 	m_query_widget->setCount("COUNT(*) AS designation_qty", checked);
+}
+
+/**
+	@brief BOMExportDialog::on_m_group_parts_clicked
+	@param checked : true replaces the query of the fields with the grouped
+	parts list, see BomExport::groupedQuery()
+*/
+void BOMExportDialog::on_m_group_parts_clicked(bool checked)
+{
+	m_query_widget->setEnabled(!checked);
+	ui->m_format_as_bom->setEnabled(!checked);
+	ui->m_no_junctions->setEnabled(!checked);
+		//Prices are added up per part, so only the grouped list has them
+	ui->m_costing->setEnabled(checked);
+}
+
+/**
+	@return the query to run: the grouped parts list, or what the fields say
+*/
+QString BOMExportDialog::currentQuery() const
+{
+	if (!ui->m_group_parts->isChecked()) {
+		return m_query_widget->queryStr();
+	}
+	BomExport::GroupedOptions options;
+	options.costing = ui->m_costing->isChecked();
+	options.total_label = tr("Total", "last line of the parts list with prices");
+	return BomExport::groupedQuery(options);
+}
+
+/**
+	@return the heading of a column of the grouped parts list, \a field_name
+	itself for any other column
+*/
+QString BOMExportDialog::groupedHeader(const QString &field_name)
+{
+	if (field_name == QLatin1String("number"))      return tr("No.");
+	if (field_name == QLatin1String("quantity"))    return tr("Quantity");
+	if (field_name == QLatin1String("name"))        return tr("Name");
+	if (field_name == QLatin1String("part_number")) return tr("Part number");
+	if (field_name == QLatin1String("references"))  return tr("References");
+	if (field_name == QLatin1String("manufacturer")) return tr("Manufacturer");
+	if (field_name == QLatin1String("unit"))        return tr("Unit");
+	if (field_name == QLatin1String("unit_price"))  return tr("Unit price");
+	if (field_name == QLatin1String("total_price")) return tr("Total price");
+	if (field_name == QLatin1String("labour_time")) return tr("Labour time [h]");
+	if (field_name == QLatin1String("total_labour")) return tr("Total labour [h]");
+	return field_name;
+}
+
+/**
+	@brief BOMExportDialog::on_m_no_junctions_clicked
+	@param checked : true leaves out the junctions, see
+	BomExport::junctionFilter()
+*/
+void BOMExportDialog::on_m_no_junctions_clicked(bool checked) {
+	m_query_widget->setExtraFilter(BomExport::junctionFilter(), checked);
+}
+
+/**
+	@brief BOMExportDialog::on_m_preview_pb_clicked
+	Run the current query and show its result live, without going through
+	the CSV round-trip -- lets a report be checked and adjusted before
+	committing to a file (qelectrotech-source-mirror#886).
+*/
+void BOMExportDialog::on_m_preview_pb_clicked()
+{
+	m_project->dataBase()->updateDB();
+	QString rejection;
+	auto query_ = m_project->dataBase()->newQuery(currentQuery(), &rejection);
+
+	if (!rejection.isEmpty()) {
+		QMessageBox::warning(this, tr("Request refused"), rejection);
+		return;
+	}
+
+	if (!query_.exec()) {
+		QMessageBox::warning(
+				this, tr("Error"),
+				tr("Error in the request:\n%1").arg(query_.lastError().text()));
+		return;
+	}
+
+	m_preview_model->setQuery(std::move(query_));
+	for (int i = 0; i < m_preview_model->columnCount(); ++i)
+	{
+		const auto field_name = m_preview_model->record().fieldName(i);
+		const auto translated = ui->m_group_parts->isChecked()
+				? groupedHeader(field_name)
+				: QETInformation::translatedInfoKey(field_name);
+		if (!translated.isEmpty() && translated != field_name) {
+			m_preview_model->setHeaderData(i, Qt::Horizontal, translated);
+		}
+	}
+	ui->m_preview_table->resizeColumnsToContents();
 }

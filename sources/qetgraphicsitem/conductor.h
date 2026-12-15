@@ -17,21 +17,34 @@
 */
 #ifndef CONDUCTOR_H
 #define CONDUCTOR_H
-#include "../autoNum/assignvariables.h"
-#include "../conductorproperties.h"
+#include <autoNum/assignvariables.h>
+#include <conductorproperties.h>
+#include <dataBase/conductorlayout.h>
+#include <dataBase/conductorpath.h>
+#include <properties/potentialtypes.h>
 
+#include <QElapsedTimer>
 #include <QGraphicsPathItem>
+#include <QPointer>
+#include <QSet>
+#include <QUuid>
+
+#include <optional>
 
 class ConductorProfile;
 class ConductorSegmentProfile;
 class Diagram;
+class projectDataBase;
 class Terminal;
 class ConductorSegment;
 class ConductorTextItem;
+class ConductorDefinitionMark;
+class ConductorEndLabels;
 class Element;
 class QETDiagramEditor;
 class NumerotationContext;
 class QetGraphicsHandlerItem;
+class QUndoCommand;
 
 typedef QPair<QPointF, Qt::Corner> ConductorBend;
 typedef QHash<Qt::Corner, ConductorProfile> ConductorProfilesGroup;
@@ -50,6 +63,11 @@ class Conductor : public QGraphicsObject
 
 	signals:
 		void propertiesChange();
+			/// The function of this wire changed: a project chaining its
+			/// folio reports by that function looks its chains over again.
+			/// The wire is given with it, so only the reports it ends on
+			/// are looked at (QETProject::reportKeySourceChanged())
+		void functionChanged(Conductor *conductor);
 	
 	public:
 		Conductor(Terminal *, Terminal *);
@@ -77,6 +95,9 @@ class Conductor : public QGraphicsObject
 		int type() const override { return Type; }
 		Diagram *diagram() const;
 		ConductorTextItem *textItem() const;
+		QUuid uuid() const {return m_uuid;}
+		void newUuid();	//create new uuid for this conductor
+		void setUuid(const QUuid &uuid);	//saved from now on
 		void updatePath(const QRectF & = QRectF());
 
 		//This method do nothing, it's only made to be used with Q_PROPERTY
@@ -91,6 +112,8 @@ class Conductor : public QGraphicsObject
 		QRectF boundingRect() const override;
 		QPainterPath shape() const override;
 		virtual QPainterPath nearShape() const;
+			/// Its two ends on the same point: see endsTouch()
+		bool endsTouch() const;
 		qreal length() const;
 		ConductorSegment *middleSegment();
 		QPointF posForText(Qt::Orientations &flag);
@@ -100,52 +123,113 @@ class Conductor : public QGraphicsObject
 
 	public:
 		static bool valideXml (QDomElement &);
+		static bool outlinesLightWires();
+		static void setOutlinesLightWires(bool outline);
+		static bool drawsCoreColors();
+		static void setDrawsCoreColors(bool draw);
+		static QUndoCommand *followDrawingStandard(
+				const QList<Conductor *> &conductors, bool iec);
 		bool fromXml (QDomElement &);
 		QDomElement toXml (
 				QDomDocument &,
 				QHash<Terminal *,
-				int> &) const;
+				int> &,
+				const QSet<QUuid> &shared_uuids = QSet<QUuid>()) const;
 	private:
 		bool pathFromXml(const QDomElement &);
 
 	public:
 		QVector <QPointF> handlerPoints() const;
 		const QList<ConductorSegment *> segmentsList() const;
+		bool moveSegment(int index, qreal dx, qreal dy);
+		bool setPathPoints(const QList<QPointF> &scene_points);
 
 		void setPropertyToPotential(
 				const ConductorProperties &property,
 				bool only_text = false);
 		void setProperties(const ConductorProperties &property);
 		ConductorProperties properties() const;
+			/// This wire's own copy of its properties, whatever the store holds
+		ConductorProperties ownProperties() const {return m_properties;}
+			/// Where this wire sits and how its text was placed, from its own
+			/// members, never from the store
+		ConductorLayout ownLayout() const;
+		void storeLayout();
+			/// The segments toXml() writes for this wire (none if the user
+			/// did not reshape it), from its own members, never from the store
+		ConductorPath ownPath() const;
+		void storePath();
+			/// The order wires were made in this session: a project's are
+			/// made in the order its file lists them
+		quint64 creationRank() const {return m_creation_rank;}
+			/// Records which cable core this conductor shows and writes the
+			/// label that assignment generates (15W1:br) into its cable
+			/// field. Deliberately not routed through
+			/// setPropertyToPotential(): a core of a cable belongs to this
+			/// conductor alone and must never spill over a pass-through
+			/// terminal onto the neighbouring half conductor.
+		void setCableReference(const QString &label,
+							   const QUuid &cable_uuid,
+							   int slot);
 
 		void setProfile(const ConductorProfile &, Qt::Corner);
 		ConductorProfile profile(Qt::Corner) const;
 		void setProfiles(const ConductorProfilesGroup &);
 		ConductorProfilesGroup profiles() const;
 		void calculateTextItemPosition();
+		void updateDefinitionMark();
+		void updateEndLabels();
+		QList<Conductor *> cornerChain();
+		void updateTextVisibility();
 		virtual Highlight highlight() const;
 		virtual void setHighlighted(Highlight);
 		QSet<Conductor *> relatedPotentialConductors(
 				const bool all_diagram = true,
-				QList <Terminal *> *t_list=nullptr);
+				QList <Terminal *> *t_list=nullptr,
+				const bool ignore_function_separation = false,
+				const bool stop_at_report_links = false);
+		QSet<Conductor *> functionSeparatedConductors(
+				const bool all_diagram = true);
+		void applySeparatedNodeProperties(ConductorProperties &properties);
+		void applySeparatedNodePropertiesIfEmpty();
 		QETDiagramEditor* diagramEditor() const;
 		void editProperty ();
 
 		autonum::sequentialNumbers sequenceNum () const
 		{return m_autoNum_seq;}
-		autonum::sequentialNumbers& rSequenceNum()
-		{return m_autoNum_seq;}
+			/// Replace the numbers without redrawing the text; the project
+			/// database follows
+		void replaceSequenceNum(const autonum::sequentialNumbers& sn);
 		void setSequenceNum(const autonum::sequentialNumbers& sn);
+		void storeSequence();
 
 		QList<QPointF> junctions() const;
+		QPainterPath paintedPath() const;
+		QColor drawnColor() const;
+		bool potentialTypeFormat(PotentialType *type) const;
+		qreal drawnWidth() const;
 
 	private:
+		bool textCrossesOtherWires(
+				std::optional<QSet<Conductor *>> &potential);
+		void placeTextsCrossed();
+		void slideTextOffOtherWires(const QPointF &anchor,
+									Qt::Orientations orientation);
 		void setUpConnectionForFormula(
 				QString old_formula, QString new_formula);
 		autonum::sequentialNumbers m_autoNum_seq;
 
 	public:
 		void setFreezeLabel(bool freeze);
+		bool isAutomatic() const { return m_automatic; }
+		void setAutomatic(bool automatic);
+			/// Drawn grey while its symbol is dragged: an automatic wire
+			/// is worked out anew once the symbol is put down
+		bool isPreview() const { return m_preview; }
+		void setPreview(bool preview) { if (m_preview != preview) { m_preview = preview; update(); } }
+		bool hidesPlaceholder() const;
+		bool isFreezeLabel() const { return m_freeze_label; }
+		bool markReplacesText() const;
 	
 	public slots:
 		void displayedTextChanged();
@@ -181,11 +265,21 @@ class Conductor : public QGraphicsObject
 		
 		QVector<QetGraphicsHandlerItem *> m_handler_vector;
 		int m_vector_index = -1;
+			/// When and where the wire itself was last pressed: a press on
+			/// a handle right after it is the second click of a double-click
+		QElapsedTimer m_last_press;
+		QPointF m_last_press_pos;
 		bool m_mouse_over;
+			///Hop path cache for paintedPath(), valid while no conductor geometry changed
+		mutable QPainterPath m_hops_path;
+		mutable quint64 m_hops_generation = 0;
+		mutable int m_hops_mode = -1;
 			/// Functional properties
 		ConductorProperties m_properties;
 			/// Text input for non simple, non-singleline conductors
 		ConductorTextItem *m_text_item;
+		ConductorDefinitionMark *m_definition_mark = nullptr;
+		ConductorEndLabels *m_end_labels = nullptr;
 			/// Segments composing the conductor
 		ConductorSegment *segments;
 			/// Attributes related to mouse interaction
@@ -204,7 +298,23 @@ class Conductor : public QGraphicsObject
 			/// Define whether and how the conductor should be highlighted
 		Highlight must_highlight_;
 		bool m_valid;
+			/// Null once its terminal is gone: a step that is undone and
+			/// then dropped can delete a symbol before the wires it added
+		QPointer<Terminal> m_terminal1_alive;
+		QPointer<Terminal> m_terminal2_alive;
 		bool m_freeze_label = false;
+			/// Made by AutoConnect: removed again when its ends leave the line
+		bool m_automatic = false;
+		bool m_preview = false;
+		QUuid m_uuid;
+			/// false when m_uuid was synthesized by fromXml() because the
+			/// file had none -- toXml() must not persist that value, or
+			/// every reload mints and saves a new random one (see #754).
+		bool m_persist_uuid = true;
+		quint64 m_creation_rank = 0;
+		void uuidChanged(const QUuid &old_uuid);
+		projectDataBase *placedStore() const;
+		void storeProperties();
 
 			/// QPen et QBrush objects used to draw conductors
 		static QPen conductor_pen;
@@ -220,6 +330,7 @@ class Conductor : public QGraphicsObject
 		uint segmentsCount(QET::ConductorSegmentType = QET::Both) const;
 		QList<QPointF> segmentsToPoints() const;
 		QList<ConductorBend> bends() const;
+		bool bendMakesJunction(const Conductor *, const QPointF &, Qt::Corner) const;
 
 		void pointsToSegments(const QList<QPointF>&);
 		Qt::Corner currentPathType() const;

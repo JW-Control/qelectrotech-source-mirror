@@ -40,6 +40,11 @@ ElementsCollectionCache::ElementsCollectionCache(const QString &database_path, Q
 	QString connection_name = QString("ElementsCollectionCache-%1").arg(cache_instances++);
 	cache_db_ = QSqlDatabase::addDatabase("QSQLITE", connection_name);
 	cache_db_.setDatabaseName(database_path);
+	// Every QElectroTech on this computer shares this file: two builds in
+	// different folders, or a build beside a released version, both run.
+	// The cache only saves time, so never wait for another one to let go
+	// of it -- a busy file is a cache miss (#1571).
+	cache_db_.setConnectOptions("QSQLITE_BUSY_TIMEOUT=0");
 
 	if (!cache_db_.open())
 		qDebug() << "Unable to open the SQLite database " << database_path << " as " << connection_name << ": " << cache_db_.lastError();
@@ -49,9 +54,20 @@ ElementsCollectionCache::ElementsCollectionCache(const QString &database_path, Q
 		QSqlQuery(cache_db_).exec("PRAGMA journal_mode = MEMORY");
 		QSqlQuery(cache_db_).exec("PRAGMA page_size = 4096");
 		QSqlQuery(cache_db_).exec("PRAGMA cache_size = 16384");
-		QSqlQuery(cache_db_).exec("PRAGMA locking_mode = EXCLUSIVE");
 		QSqlQuery(cache_db_).exec("PRAGMA synchronous = OFF");
 
+			// Previews used to be stored on an opaque white sheet; they are
+			// transparent now, so the collection tree can adapt them to a
+			// dark palette. A cache written before that is dropped once.
+		QSqlQuery(cache_db_).exec("CREATE TABLE IF NOT EXISTS meta"
+					   "(key VARCHAR(32) NOT NULL PRIMARY KEY, value VARCHAR(64));");
+		QSqlQuery meta(cache_db_);
+		meta.exec("SELECT value FROM meta WHERE key = 'pixmaps'");
+		if (!meta.next() || meta.value(0).toString() != QLatin1String("transparent")) {
+			QSqlQuery(cache_db_).exec("DROP TABLE IF EXISTS pixmaps");
+			QSqlQuery(cache_db_).exec("DROP TABLE IF EXISTS names");
+			QSqlQuery(cache_db_).exec("REPLACE INTO meta (key, value) VALUES ('pixmaps', 'transparent')");
+		}
 #if TODO_LIST
 #pragma message("@TODO the tables could already exist, handle that case.")
 #endif
@@ -136,6 +152,36 @@ QString ElementsCollectionCache::pixmapStorageFormat() const
 }
 
 /**
+	@brief ElementsCollectionCache::cacheUuid
+	Every QElectroTech on this computer shares the cache, also versions
+	that do not draw pictures (<image> parts) and cached an element with a
+	picture without it. Such an element is therefore cached under another
+	uuid, made from its own, so that their previews are not shown here.
+	@param location : an element
+	@return the uuid the element is cached under
+*/
+QUuid ElementsCollectionCache::cacheUuid(const ElementsLocation &location)
+{
+	if (!location.isElement())
+		return QUuid();
+	const auto document = location.pugiXml();
+	return cacheUuid(document.document_element());
+}
+
+/**
+	@brief ElementsCollectionCache::cacheUuid
+	@param definition : the <definition> of an element
+	@return the uuid the element is cached under, see above
+*/
+QUuid ElementsCollectionCache::cacheUuid(const pugi::xml_node &definition)
+{
+	const QUuid uuid(definition.child("uuid").attribute("uuid").as_string());
+	if (definition.child("description").child("image"))
+		return QUuid::createUuidV5(uuid, QStringLiteral("image"));
+	return uuid;
+}
+
+/**
 	@brief ElementsCollectionCache::fetchElement
 	Retrieve the data for a given element, using the cache if available,
 	filling it otherwise. Data are then available through pixmap() and name() methods.
@@ -155,7 +201,7 @@ bool ElementsCollectionCache::fetchElement(ElementsLocation &location)
 	}
 	else
 	{
-		auto uuid = location.uuid();
+		auto uuid = cacheUuid(location);
 		QString element_path = location.toString();
 		bool got_name   = fetchNameFromCache(element_path, uuid);
 		bool got_pixmap = fetchPixmapFromCache(element_path, uuid);
@@ -289,7 +335,7 @@ bool ElementsCollectionCache::cacheName(const QString &path,
 	insert_name_ -> bindValue(":name",   current_name_);
 	if (!insert_name_ -> exec())
 	{
-		qDebug() << cache_db_.lastError();
+		qDebug() << insert_name_ -> lastError();
 		return(false);
 	}
 	return(true);
@@ -315,7 +361,7 @@ bool ElementsCollectionCache::cachePixmap(const QString &path,
 	insert_pixmap_ -> bindValue(":pixmap", QVariant(ba));
 	if (!insert_pixmap_->exec())
 	{
-		qDebug() << cache_db_.lastError();
+		qDebug() << insert_pixmap_ -> lastError();
 		return(false);
 	}
 	return(true);

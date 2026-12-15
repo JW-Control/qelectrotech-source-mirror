@@ -230,7 +230,7 @@ BackupDialog::BackupDialog(QWidget *parent) :
 	setWindowTitle(
 		spanish_ui
 			? QStringLiteral("¿Crear una copia de seguridad?")
-			: tr("Créer une copie de sauvegarde ?", "window title"));
+			: tr("Create a backup copy?", "window title"));
 	setFixedSize(450, 100);
 
 	auto main_layout = new QVBoxLayout(this);
@@ -238,7 +238,7 @@ BackupDialog::BackupDialog(QWidget *parent) :
 	auto label = new QLabel(
 		spanish_ui
 			? QStringLiteral("¿Desea crear una copia de seguridad?")
-			: tr("Souhaitez-vous créer une copie de sauvegarde ?",
+			: tr("Would you like to create a backup copy?",
 			     "dialog message"));
 	label->setWordWrap(true);
 	main_layout->addWidget(label);
@@ -249,9 +249,9 @@ BackupDialog::BackupDialog(QWidget *parent) :
 	button_layout->addStretch();
 
 	auto yes_button = new QPushButton(
-		spanish_ui ? QStringLiteral("Sí") : tr("Oui", "yes button"));
+		spanish_ui ? QStringLiteral("Sí") : tr("Yes", "yes button"));
 	auto no_button = new QPushButton(
-		spanish_ui ? QStringLiteral("No") : tr("Non", "no button"));
+		spanish_ui ? QStringLiteral("No") : tr("No", "no button"));
 
 	button_layout->addWidget(yes_button);
 	button_layout->addWidget(no_button);

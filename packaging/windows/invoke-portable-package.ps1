@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string] $BuildDir = "build\jw-qet-qt5-nokf",
+    [string] $BuildDir = "build\jw-qet-qt6",
     [string] $OutputRoot = "build\p",
     [string] $ReleaseDir = "release",
     [string] $SevenZip = "",

@@ -17,7 +17,8 @@
 */
 #include "diagnosticsreportdialog.h"
 
-#include "../../qetmessagebox.h"
+#include <qet.h>
+#include <qetmessagebox.h>
 
 #include <QDialogButtonBox>
 #include <QFile>
@@ -52,7 +53,7 @@ DiagnosticsReportDialog::DiagnosticsReportDialog(
 	layout->addWidget(preview);
 
 	auto *buttons = new QDialogButtonBox(this);
-	QPushButton *save_button = buttons->addButton(tr("Enregistrer..."), QDialogButtonBox::ActionRole);
+	QPushButton *save_button = buttons->addButton(tr("Save..."), QDialogButtonBox::ActionRole);
 	buttons->addButton(QDialogButtonBox::Close);
 	connect(save_button, &QPushButton::clicked, this, &DiagnosticsReportDialog::saveToFile);
 	connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -63,15 +64,17 @@ DiagnosticsReportDialog::DiagnosticsReportDialog(
 	// holds a QString copy but we save the original UTF-8 bytes to avoid
 	// any round-trip surprises.
 	setProperty("qet_report_content", content);
+
+	QET::trackDialogGeometry(this);
 }
 
 void DiagnosticsReportDialog::saveToFile()
 {
 	const QString path = QFileDialog::getSaveFileName(
 			this,
-			tr("Enregistrer le rapport de diagnostic"),
+			tr("Save the diagnostic report"),
 			QStringLiteral("qet-diagnostic-report.txt"),
-			tr("Fichiers texte (*.txt);;Tous les fichiers (*)"));
+			tr("Text files (*.txt);;All files (*)"));
 
 	if (path.isEmpty()) {
 		return;
@@ -81,8 +84,8 @@ void DiagnosticsReportDialog::saveToFile()
 	if (!file.open(QIODevice::WriteOnly)) {
 		QET::QetMessageBox::critical(
 				this,
-				tr("Erreur"),
-				tr("Impossible d'écrire dans le fichier « %1 ».").arg(path));
+				tr("Error"),
+				tr("Unable to write to the file « %1 ».").arg(path));
 		return;
 	}
 

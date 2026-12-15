@@ -18,15 +18,22 @@
 #include "qetapp.h"
 
 #include "configdialog.h"
+#include "qet.h"
 #include "ui/configpage/configpages.h"
 #include "editor/ui/qetelementeditor.h"
 #include "elementscollectioncache.h"
 #include "factory/elementfactory.h"
 #include "factory/elementpicturefactory.h"
+#include "diagramview.h"
 #include "projectview.h"
 #include "qetdiagrameditor.h"
 #include "qeticons.h"
+#include "qetpalette.h"
+#include "qetstyle.h"
 #include "utils/qetutils.h"
+#include "utils/configprofile.h"
+#include "utils/qetsettings.h"
+#include "dataBase/projectdatabase.h"
 #include "qetmessagebox.h"
 #include "qetproject.h"
 #include "qtextorientationspinboxwidget.h"
@@ -37,9 +44,19 @@
 #include "ui/aboutqetdialog.h"
 #include "ui/configpage/generalconfigurationpage.h"
 #include "ui/configpage/shortcutsconfigpage.h"
+#include "ui/configpage/gesturesconfigpage.h"
+#include "ui/configpage/shortcutbarconfigpage.h"
+#include "ui/configpage/toolbarsconfigpage.h"
+#include "ui/configpage/toolbarcommandsconfigpage.h"
+#include "ui/customizedialog.h"
+#include <QTabWidget>
 #include "machine_info.h"
 #include "TerminalStrip/ui/terminalstripeditorwindow.h"
 #include "qetversion.h"
+#ifdef QET_SPACEMOUSE_SUPPORT
+#	include "spacemouse/spacemouselistener.h"
+#	include "ui/configpage/spacemouseconfigpage.h"
+#endif
 #include "logging/qetlogger.h"
 #include "logging/ui/diagnosticsreportdialog.h"
 
@@ -47,14 +64,29 @@
 #include <iostream>
 #define QUOTE(x) STRINGIFY(x)
 #define STRINGIFY(x) #x
+#include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFileInfo>
 #include <QFontDatabase>
+#include <QLabel>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
+#include <QSettings>
+#include <QStyleFactory>
+#include <QStyleHints>
+#include <QVBoxLayout>
 #ifdef BUILD_WITHOUT_KF
 #	include "ui/nokde/kautosavefile.h"
 #else
 #	include <KAutoSaveFile>
 #endif
+#include "ui/backuprestoredialog.h"
+#include "ui/dialogwaiting.h"
+
+#include <algorithm>
+#include <utility>
 
 #ifdef QET_ALLOW_OVERRIDE_CED_OPTION
 QString QETApp::m_overrided_common_elements_dir = QString();
@@ -100,9 +132,6 @@ QString QETApp::m_user_macros_dir = QString();
 
 QETApp *QETApp::m_qetapp = nullptr;
 
-bool lang_is_set = false;
-QString system_language = QString();
-
 
 /**
 	@brief QETApp::QETApp
@@ -118,9 +147,11 @@ QETApp::QETApp() :
 	}
 	initConfiguration();
 	initLanguage();
+	initIconTheme();
 	QET::Icons::initIcons();
 	initFonts();
 	initStyle();
+	QET::loadCustomColors();
 	initSplashScreen();
 	initSystemTray();
 
@@ -131,7 +162,7 @@ QETApp::QETApp() :
 		this, &QETApp::checkRemainingWindows);
 
 	setSplashScreenStep(
-		tr("Chargement... Initialisation du cache des collections d'éléments",
+		tr("Loading... Initializing the elements collection cache",
 		   "splash screen caption"));
 	if (!collections_cache_) {
 	QString cache_path = QETApp::dataDir() + "/elements_cache.sqlite";
@@ -142,12 +173,12 @@ QETApp::QETApp() :
 
 	if (qet_arguments_.files().isEmpty())
 	{
-		setSplashScreenStep(tr("Chargement... Éditeur de schéma",
+		setSplashScreenStep(tr("Loading... Sheets editor",
 					   "splash screen caption"));
 		new QETDiagramEditor();
 	} else
 	{
-		setSplashScreenStep(tr("Chargement... Ouverture des fichiers",
+		setSplashScreenStep(tr("Loading... Opening files",
 					   "splash screen caption"));
 		openFiles(qet_arguments_);
 	}
@@ -156,8 +187,71 @@ QETApp::QETApp() :
 	if (m_splash_screen) {
 		m_splash_screen -> hide();
 	}
+    
+#ifdef QET_SPACEMOUSE_SUPPORT
+		//Always safe to construct: it silently does nothing when spacenavd
+		//isn't running or no device is attached, which is the common case
+		//even in a build with this feature compiled in. See
+		//SpaceMouseListener's class comment.
+	m_space_mouse_listener = new SpaceMouseListener(this);
+#endif
 
-	checkBackupFiles();
+		//Deferred so this constructor returns before the prompts appear.
+		//checkBackupFiles() opens modal dialogs, and main() still has work to
+		//do once we return -- in particular connecting
+		//SingleApplication::receivedMessage to receiveMessage(). While those
+		//prompts were up that connection did not exist yet, so a file handed
+		//to the already-running instance during start-up was accepted by the
+		//socket and then dropped on the floor.
+		//The projects of the last session are reopened after that prompt,
+		//so the recovery files of a crash are still offered for them.
+	const bool reopen = qet_arguments_.files().isEmpty();
+		//Nor when another instance handed over a file meanwhile (a file
+		//opened twice while the first start is still busy).
+	QMetaObject::invokeMethod(this, [this, reopen]() {
+		checkBackupFiles();
+		if (reopen && !m_files_received)
+			reopenLastProjects();
+	}, Qt::QueuedConnection);
+}
+
+/**
+	@brief QETApp::reopenLastProjects
+	When the setting is on, open again the projects that were open when
+	QElectroTech was last left (@see QETDiagramEditor::closeEvent), each
+	on the folio it showed then. A project already open, from a recovery
+	file for instance, is not opened twice; one that no longer exists is
+	skipped without a word.
+*/
+void QETApp::reopenLastProjects()
+{
+	QSettings settings;
+	if (!settings.value(QStringLiteral("projects/reopen_at_start"), false).toBool())
+		return;
+	QStringList files;
+	for (const QString &file : settings.value(QStringLiteral("projects/open_at_quit")).toStringList())
+		if (QFileInfo::exists(file) && !diagramEditorForFile(file))
+			files << file;
+	if (files.isEmpty())
+		return;
+	QETDiagramEditor *editor = diagramEditors().isEmpty() ? new QETDiagramEditor()
+							      : diagramEditors().first();
+	const QVariantMap folio_at_quit = settings.value(QStringLiteral("projects/folio_at_quit")).toMap();
+	for (const QString &file : std::as_const(files)) {
+		if (!editor->openAndAddProject(file, false))
+			continue;
+			//Show again the folio it showed when it was left
+		ProjectView *project_view = nullptr;
+		for (ProjectView *view : editor->openedProjects())
+			if (view->project()->filePath() == file)
+				project_view = view;
+		if (!project_view || !folio_at_quit.contains(file))
+			continue;
+		const QList<Diagram *> folios = project_view->project()->folios();
+		const int index = folio_at_quit.value(file).toInt();
+		if (index >= 0 && index < folios.size())
+			project_view->showDiagram(folios.at(index));
+	}
 }
 
 /**
@@ -165,6 +259,7 @@ QETApp::QETApp() :
 */
 QETApp::~QETApp()
 {
+	QET::saveCustomColors();
 	m_elements_recent_files->save();
 	m_projects_recent_files->save();
 
@@ -198,6 +293,26 @@ QETApp *QETApp::instance()
 }
 
 /**
+	@brief QETApp::loadedQetTranslationFile
+	@return path of the QET .qm file actually loaded, empty if none
+	(diagnostic helper for the startup log, see MachineInfo)
+*/
+QString QETApp::loadedQetTranslationFile()
+{
+	return m_qetapp ? m_qetapp->qetTranslator.filePath() : QString();
+}
+
+/**
+	@brief QETApp::loadedQtTranslationFile
+	@return path of the Qt .qm file actually loaded, empty if none
+	(diagnostic helper for the startup log, see MachineInfo)
+*/
+QString QETApp::loadedQtTranslationFile()
+{
+	return m_qetapp ? m_qetapp->qtTranslator.filePath() : QString();
+}
+
+/**
 	@brief QETApp::setLanguage
 	Change the language used by the application.
 	\~French Change le langage utilise par l'application.
@@ -207,16 +322,11 @@ QETApp *QETApp::instance()
 */
 void QETApp::setLanguage(const QString &desired_language) {
 	QString languages_path = languagesPath();
+	
+	m_interface_language = desired_language;
 
 	// load Qt library translations
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)	// ### Qt 6: remove
-	QString qt_l10n_path = QLibraryInfo::location(QLibraryInfo::TranslationsPath);
-#else
-#if TODO_LIST
-#pragma message("@TODO remove code for QT 6 or later")
-#endif
 	QString qt_l10n_path = QLibraryInfo::path(QLibraryInfo::TranslationsPath);
-#endif
 	if (!qtTranslator.load("qt_" + desired_language, qt_l10n_path))
 	{
 		qWarning() << "failed to load"
@@ -233,15 +343,23 @@ void QETApp::setLanguage(const QString &desired_language) {
 	// charge les traductions pour l'application QET
 	// desired_language may be a full locale such as "pt_BR": try that exact
 	// translation, then the base language ("pt"), then fall back to English.
-	// French is the application's source language and needs no translation.
+	// English is the application's source language: qet_en only adds the
+	// plural forms, and French is a translation like any other.
+	// A .qm compiled from an untranslated .ts (0% done) loads "successfully"
+	// but is empty: treat it as missing, so the user falls back to English
+	// instead of silently getting the untranslated source strings.
 	const QString base_language = desired_language.section('_', 0, 0);
-	bool loaded = qetTranslator.load("qet_" + desired_language, languages_path);
+	auto loadQet = [this, &languages_path](const QString &name) {
+		return qetTranslator.load(name, languages_path)
+			&& !qetTranslator.isEmpty();
+	};
+	bool loaded = loadQet("qet_" + desired_language);
 	if (!loaded && base_language != desired_language)
-		loaded = qetTranslator.load("qet_" + base_language, languages_path);
-	if (!loaded && base_language != "fr") {
+		loaded = loadQet("qet_" + base_language);
+	if (!loaded) {
 		// use of the English version by default
 		// utilisation de la version anglaise par defaut
-		if(!qetTranslator.load("qet_en", languages_path))
+		if(!loadQet("qet_en"))
 			qWarning() << "failed to load"
 					   << "qet_en" << languages_path << "(" << __FILE__
 					   << __LINE__ << __FUNCTION__ << ")";
@@ -263,19 +381,22 @@ void QETApp::setLanguage(const QString &desired_language) {
 */
 QString QETApp::langFromSetting()
 {
-	if (!lang_is_set)
+		//Read once, as before. The elements collection asks for it from its
+		//loading threads (NamesList::name()), which may make the first call
+		//all at once: a static is filled by one thread, the others wait.
+	static const QString system_language = []()
 	{
 		QSettings settings;
-		system_language = settings.value("lang", "system").toString();
-		if(system_language == "system") {
+		QString language = settings.value("lang", "system").toString();
+		if ((language == "system") || (language == QString())) {
 			// Keep the full locale (e.g. "pt_BR"), not just the base language
 			// ("pt"): QET ships regional translations (pt_BR, nl_BE, nl_NL) and
 			// truncating here loaded the wrong one. setLanguage() falls back to
 			// the base language when no regional translation exists.
-			system_language = QLocale::system().name();
+			language = QLocale::system().name();
 		}
-		lang_is_set = true;
-	}
+		return language;
+	}();
 
 	return system_language;
 }
@@ -450,7 +571,7 @@ TitleBlockTemplatesFilesCollection *QETApp::commonTitleBlockTemplatesCollection(
 				new TitleBlockTemplatesFilesCollection(
 					QETApp::commonTitleBlockTemplatesDir());
 		m_common_tbt_collection -> setTitle(
-					tr("Cartouches QET",
+					tr("QET title blocks",
 					   "title of the title block templates \
 					collection provided by QElectroTech"));
 		m_common_tbt_collection -> setProtocol(QETAPP_COMMON_TBT_PROTOCOL);
@@ -471,7 +592,7 @@ TitleBlockTemplatesFilesCollection *QETApp::companyTitleBlockTemplatesCollection
 				new TitleBlockTemplatesFilesCollection(
 					QETApp::companyTitleBlockTemplatesDir());
 		m_company_tbt_collection -> setTitle(
-					tr("Cartouches company",
+					tr("Company title-blocks",
 					   "title of the company's \
 					title block templates collection"));
 		m_company_tbt_collection -> setProtocol(QETAPP_COMPANY_TBT_PROTOCOL);
@@ -491,7 +612,7 @@ TitleBlockTemplatesFilesCollection *QETApp::customTitleBlockTemplatesCollection(
 		m_custom_tbt_collection =
 				new TitleBlockTemplatesFilesCollection(
 					QETApp::customTitleBlockTemplatesDir());
-		m_custom_tbt_collection -> setTitle(tr("Cartouches utilisateur",
+		m_custom_tbt_collection -> setTitle(tr("User title blocks",
 							   "title of the user's \
 					title block templates collection"));
 		m_custom_tbt_collection -> setProtocol(QETAPP_CUSTOM_TBT_PROTOCOL);
@@ -599,6 +720,15 @@ QString QETApp::commonElementsDir()
 	{
 		m_common_element_dir_is_set = true;
 
+#ifdef QET_ALLOW_OVERRIDE_CED_OPTION
+			//A folder given on the command line, for this run, comes
+			//before the one saved in the settings.
+		if (m_overrided_common_elements_dir != QString()) {
+			m_common_element_dir = m_overrided_common_elements_dir;
+			return(m_common_element_dir);
+		}
+#endif
+
 			//Check if user define a custom path
 			//for the common collection
 		QSettings settings;
@@ -615,12 +745,6 @@ QString QETApp::commonElementsDir()
 			}
 		}
 
-#ifdef QET_ALLOW_OVERRIDE_CED_OPTION
-		if (m_overrided_common_elements_dir != QString()) {
-			m_common_element_dir = m_overrided_common_elements_dir;
-			return(m_common_element_dir);
-		}
-#endif
 #ifndef QET_COMMON_COLLECTION_PATH
 		/* in the absence of a compilation option,
 		 *  we use the elements folder, located next to the executable binary
@@ -798,7 +922,11 @@ QString QETApp::commonTitleBlockTemplatesDir()
 	 */
 	return(QCoreApplication::applicationDirPath() + "/titleblocks/");
 #else
-	#ifndef QET_COMMON_COLLECTION_PATH_RELATIVE_TO_BINARY_PATH
+	/* QET_COMMON_COLLECTION_PATH_RELATIVE_TO_BINARY_PATH used to decide
+	 *  this path too, so it still does
+	 */
+	#if !defined(QET_COMMON_TBT_PATH_RELATIVE_TO_BINARY_PATH) \
+		&& !defined(QET_COMMON_COLLECTION_PATH_RELATIVE_TO_BINARY_PATH)
 		// the compile-time option represents a usual path
 		// (be it absolute or relative)
 		return(resolveConfiguredDataPath(QUOTE(QET_COMMON_TBT_PATH)));
@@ -876,6 +1004,43 @@ QString QETApp::customTitleBlockTemplatesDir()
 	}
 
 	return(dataDir() + "/titleblocks/");
+}
+
+/**
+	@brief QETApp::commonProjectTemplatesDir
+	@return the folder of the project templates QElectroTech ships, beside
+	the title block templates (empty if the packaging does not ship any)
+*/
+QString QETApp::commonProjectTemplatesDir()
+{
+	return QDir::cleanPath(commonTitleBlockTemplatesDir() + QStringLiteral("/../templates"));
+}
+
+/**
+	@brief QETApp::customProjectTemplatesDir
+	@return the folder of the user's own project templates
+*/
+QString QETApp::customProjectTemplatesDir()
+{
+	return dataDir() + QStringLiteral("/templates");
+}
+
+/**
+	@brief QETApp::projectTemplateFolders
+	@return the folders project templates are looked for in: those
+	QElectroTech ships, the user's own, and the shared folder set by the
+	"project-templates/shared-path" setting, for templates a team keeps on
+	a shared drive (#852)
+*/
+QList<ProjectTemplates::Folder> QETApp::projectTemplateFolders()
+{
+	QList<ProjectTemplates::Folder> folders;
+	folders << ProjectTemplates::Folder{tr("QElectroTech"), commonProjectTemplatesDir()};
+	folders << ProjectTemplates::Folder{tr("My templates"), customProjectTemplatesDir()};
+	const QString shared = QSettings().value(QStringLiteral("project-templates/shared-path")).toString();
+	if (!shared.isEmpty())
+		folders << ProjectTemplates::Folder{tr("Shared"), shared};
+	return folders;
 }
 
 /**
@@ -1010,6 +1175,111 @@ QString QETApp::pictureDir()
 	return picturedir;
 }
 
+namespace {
+	/**
+		Where the dialog of @p which kind starts: the folder its last
+		file was picked from while the "remember the last folder" setting
+		is on and that folder still exists, @p fallback otherwise.
+		\~ @return The path of the directory to start the dialog in
+	*/
+	QString lastDirFor(QetSettings::FileDialog which, const QString &fallback)
+	{
+		const QString stored = QetSettings::lastDir(which);
+		if (!stored.isEmpty() && QDir(stored).exists()) {
+			return stored;
+		}
+		return fallback;
+	}
+
+	/**
+		Record the folder @p path was picked from, so the next dialog of
+		@p which kind starts there. Nothing is recorded while the
+		"remember the last folder" setting is off, so a user who never
+		turned it on has no path of theirs in the settings file.
+		@param path File or folder the user picked
+	*/
+	void rememberDirFor(QetSettings::FileDialog which, const QString &path)
+	{
+		const QFileInfo info(path);
+		QetSettings::setLastDir(which, info.isDir() ? QDir(path).absolutePath() : info.absolutePath());
+	}
+}
+
+/**
+	@brief QETApp::lastPictureDir
+	Where the dialog that asks for a picture starts: the folder the last
+	picture was picked from while the "remember the last folder" setting
+	is on, the pictures folder otherwise.
+	\~ @return The path of the directory to start the picture dialog in
+*/
+QString QETApp::lastPictureDir()
+{
+	return lastDirFor(QetSettings::FileDialog::Picture, pictureDir());
+}
+
+/**
+	@brief QETApp::lastPdfDir
+	Where the dialog that asks for a PDF starts: the folder the last PDF
+	was picked from while the "remember the last folder" setting is on,
+	the documents folder otherwise.
+	\~ @return The path of the directory to start the PDF dialog in
+*/
+QString QETApp::lastPdfDir()
+{
+	return lastDirFor(QetSettings::FileDialog::Pdf, documentDir());
+}
+
+/**
+	@brief QETApp::lastFileDir
+	Where a dialog that asks for any other file starts: the folder the
+	last such file was picked from while the "remember the last folder"
+	setting is on, @p fallback otherwise -- the folder the caller
+	started in before, so that turning the setting off leaves every
+	dialog exactly where it was.
+	@param fallback Directory to start in when nothing was picked yet
+	\~ @return The path of the directory to start the dialog in
+*/
+QString QETApp::lastFileDir(const QString &fallback)
+{
+	return lastDirFor(QetSettings::FileDialog::File, fallback);
+}
+
+/**
+	@brief QETApp::rememberPictureDir
+	Record the folder a picture was picked from, so the next picture
+	dialog starts there. Nothing is recorded while the "remember the
+	last folder" setting is off.
+	@param file_path Path of the file the user picked
+*/
+void QETApp::rememberPictureDir(const QString &file_path)
+{
+	rememberDirFor(QetSettings::FileDialog::Picture, file_path);
+}
+
+/**
+	@brief QETApp::rememberPdfDir
+	Record the folder a PDF was picked from, so the next PDF dialog
+	starts there. Nothing is recorded while the "remember the last
+	folder" setting is off.
+	@param file_path Path of the file the user picked
+*/
+void QETApp::rememberPdfDir(const QString &file_path)
+{
+	rememberDirFor(QetSettings::FileDialog::Pdf, file_path);
+}
+
+/**
+	@brief QETApp::rememberFileDir
+	Record the folder a file or a folder was picked from, so the next
+	dialog asking for one starts there. Nothing is recorded while the
+	"remember the last folder" setting is off.
+	@param path File or folder the user picked
+*/
+void QETApp::rememberFileDir(const QString &path)
+{
+	rememberDirFor(QetSettings::FileDialog::File, path);
+}
+
 /**
 	@brief QETApp::realPath
 	Allows you to know the absolute path of the * .elmt file
@@ -1106,6 +1376,8 @@ QStringList QETApp::handledFileExtensions()
 	static QStringList ext;
 	if (!ext.count()) {
 		ext << "qet";
+		ext << "qetz";
+		ext << "qetdb";
 		ext << "elmt";
 		ext << QString(TITLEBLOCKS_FILE_EXTENSION).remove(QRegularExpression("^\\."));
 	}
@@ -1332,6 +1604,20 @@ QString QETApp::languagesPath()
 */
 bool QETApp::closeEveryEditor()
 {
+		//The projects open in every window, for the next start
+		//(reopenLastProjects()), written once they all closed, and the
+		//folio each one shows
+	QStringList open_at_quit;
+	QVariantMap folio_at_quit = QSettings().value(QStringLiteral("projects/folio_at_quit")).toMap();
+	for (QETDiagramEditor *editor : diagramEditors())
+		for (ProjectView *project_view : editor->openedProjects()) {
+			const QString file = project_view->project()->filePath();
+			if (file.isEmpty() || open_at_quit.contains(file))
+				continue;
+			open_at_quit << file;
+			if (DiagramView *view = project_view->currentDiagram())
+				folio_at_quit.insert(file, project_view->project()->folioIndex(view->diagram()));
+		}
 	// make sure all windows are visible before leaving
 	// s'assure que toutes les fenetres soient visibles avant de quitter
 	restoreEveryEditor();
@@ -1344,6 +1630,11 @@ bool QETApp::closeEveryEditor()
 	}
 	foreach(QETElementEditor *e, elementEditors()) {
 		every_window_closed = every_window_closed && e -> close();
+	}
+	if (every_window_closed) {
+		QSettings settings;
+		settings.setValue(QStringLiteral("projects/open_at_quit"), open_at_quit);
+		settings.setValue(QStringLiteral("projects/folio_at_quit"), folio_at_quit);
 	}
 	return(every_window_closed);
 }
@@ -1423,7 +1714,7 @@ QFont QETApp::diagramTextsItemFont(qreal size)
 	@param size
 	@return dynamic text font with PointSizeF(size)
 */
- QFont QETApp::dynamicTextsItemFont(qreal size)
+QFont QETApp::dynamicTextsItemFont(qreal size)
 {
 	QSettings settings;
 	//Font to use
@@ -1461,6 +1752,212 @@ QFont QETApp::indiTextsItemFont(qreal size)
 		font_.setPointSizeF(size);
 	}
 	return(font_);
+}
+
+/**
+	@brief QETApp::cableTextsFont
+	@return the font the texts of a cable (designation, type,
+	installation, location, length) are written with when the cable
+	itself has been given no font of its own and the very text has no
+	default of its own either.
+
+	That is what the preferences offer on the "Textes" page for all of
+	them at once -- which is what an installation which picked one
+	before they were set apart still holds, and what every text which
+	has no default of its own falls back to -- and, when nothing has
+	been chosen there at all, the font the drawing writes its own texts
+	with, a shade smaller: the way every cable has always been drawn,
+	so that opening the preferences changes nothing until he picks
+	something.
+*/
+QFont QETApp::cableTextsFont()
+{
+	QSettings settings;
+	if (settings.contains("cable-management/cable-text-font"))
+	{
+		QFont font;
+		if (QETUtils::fontFromString(
+				font, settings.value("cable-management/cable-text-font").toString())) {
+			return font;
+		}
+	}
+
+	QFont font = diagramTextsItemFont();
+	font.setPointSizeF(font.pointSizeF() * 0.9);
+	return font;
+}
+
+/**
+	@brief The settings key holding the default font of one named text
+	of a cable, an empty string when @p key names no text the
+	preferences may set apart from the others.
+
+	The names are spelled the very same way here as in the cables
+	themselves (see CablePart::fontOf), so that one name reads the
+	setting and asks the drawing for the font in one go.
+	@param key the name of a text of a cable
+	@return the key, or nothing when there is none to hold a font
+*/
+static QString cableTextFontKey(const QString &key)
+{
+	if (key == QLatin1String("cores")) {
+		return QStringLiteral("cable-management/cable-core-font");
+	}
+	if (key == QLatin1String("designation")
+		|| key == QLatin1String("type")
+		|| key == QLatin1String("installation")
+		|| key == QLatin1String("location")
+		|| key == QLatin1String("length"))
+	{
+		return QStringLiteral("cable-management/cable-text-font-") + key;
+	}
+	return QString();
+}
+
+/**
+	@brief QETApp::cableTextsFont
+	@param key the name of one text of a cable: "designation", "type",
+	"installation", "location", "length" or "cores"
+	@return the font that text is written with when neither the cable
+	itself nor the preferences give it a font of its own.
+
+	Each of the five has a default of its own since they were set
+	apart, so that a length may be written smaller than the designation
+	above it, and the colours of the cores have one of theirs as well
+	-- all of them drawn in one row beside the line, so never set
+	apart from each other. What he has left alone follows the font all
+	five share, which is what the preferences offered for them together
+	before -- so that an installation which had picked one keeps it --
+	and, when nothing has been picked at all, the font the drawing
+	writes its own texts with, a shade smaller.
+
+	Any other name than those six answers with the font they all
+	share: the reference to another folio has a default of its own set
+	under Cross-references rather than here.
+*/
+QFont QETApp::cableTextsFont(const QString &key)
+{
+	const QString setting = cableTextFontKey(key);
+	if (!setting.isEmpty())
+	{
+		const QSettings settings;
+		if (settings.contains(setting))
+		{
+			QFont font;
+			if (QETUtils::fontFromString(font, settings.value(setting).toString())) {
+				return font;
+			}
+		}
+	}
+	return cableTextsFont();
+}
+
+/**
+	@brief QETApp::hasCableTextFont
+	@param key the name of one text of a cable: "designation", "type",
+	"installation", "location", "length" or "cores"
+	@return true when the preferences hold a font of their own for
+	that very text, false when it follows the one all five share --
+	which is what the reset beside its font button has to know.
+*/
+bool QETApp::hasCableTextFont(const QString &key)
+{
+	const QString setting = cableTextFontKey(key);
+	if (setting.isEmpty()) return false;
+
+	const QSettings settings;
+	return settings.contains(setting);
+}
+
+/**
+	@brief QETApp::setCableTextFont
+	Keep what the preferences chose as the way one named text of a
+	cable is written, for the cables which say nothing about it
+	themselves.
+	@param key the name of that text: "designation", "type",
+	"installation", "location", "length" or "cores"; any other name is
+	ignored, since the preferences offer no default of its own for it
+	@param font what that text is to be written with from now on
+*/
+void QETApp::setCableTextFont(const QString &key, const QFont &font)
+{
+	const QString setting = cableTextFontKey(key);
+	if (setting.isEmpty()) return;
+
+	QSettings settings;
+	settings.setValue(setting, QETUtils::fontToString(font));
+}
+
+/**
+	@brief QETApp::clearCableTextFont
+	Take the default font of one named text of a cable away again, so
+	that it goes back to following the font all five share -- or, for
+	the colours of the cores, the very same one.
+	@param key the name of that text; any other name is ignored
+*/
+void QETApp::clearCableTextFont(const QString &key)
+{
+	const QString setting = cableTextFontKey(key);
+	if (setting.isEmpty()) return;
+
+	QSettings settings;
+	settings.remove(setting);
+}
+
+/**
+	@brief QETApp::cableCoreFont
+	@return the font the colour labels of the cores are written with
+	when the cable itself has been given no font of its own.
+
+	That is what the preferences offer on the "Textes" page, where the
+	row of colours has a button of its own beside the five texts; until
+	he picks something there, the colours follow the texts of the
+	cable, so one setting alone already resizes the whole label of a
+	cable. All the colours of one cable are read as one row, which is
+	why they are never set apart from each other.
+*/
+QFont QETApp::cableCoreFont()
+{
+	return cableTextsFont(QStringLiteral("cores"));
+}
+
+/**
+	@brief QETApp::cableTextAlignment
+	@return how the texts of a cable line up at the left end of their
+	line when the cable itself asks for nothing: what the preferences
+	offer on the "Textes" page, and -- until he has picked something
+	there -- the way every text has always stood, with its right end at
+	the place where the line begins.
+*/
+Qt::Alignment QETApp::cableTextAlignment()
+{
+	const QSettings settings;
+	const QString name = settings.value("cable-management/cable-align").toString();
+	if (name == QLatin1String("left")) {
+		return Qt::AlignLeft;
+	}
+	if (name == QLatin1String("center")) {
+		return Qt::AlignHCenter;
+	}
+	return Qt::AlignRight;
+}
+
+/**
+	@brief QETApp::setCableTextAlignment
+	Keep what the preferences chose as the way every cable lines up its
+	texts, for the cables which say nothing about it themselves.
+	@param alignment Qt::AlignRight, Qt::AlignHCenter or Qt::AlignLeft
+*/
+void QETApp::setCableTextAlignment(Qt::Alignment alignment)
+{
+	QString name = QLatin1String("right");
+	if (alignment == Qt::AlignLeft) {
+		name = QLatin1String("left");
+	} else if (alignment == Qt::AlignHCenter) {
+		name = QLatin1String("center");
+	}
+	QSettings settings;
+	settings.setValue("cable-management/cable-align", name);
 }
 
 /**
@@ -1559,9 +2056,9 @@ QTextOrientationSpinBoxWidget *QETApp::createTextOrientationSpinBoxWidget()
 				  "Single-letter example text - translate length, not meaning")
 		<< QETApp::tr("QET",
 				  "Small example text - translate length, not meaning")
-		<< QETApp::tr("Schema",
+		<< QETApp::tr("Diagram",
 				  "Normal example text - translate length, not meaning")
-		<< QETApp::tr("Electrique",
+		<< QETApp::tr("Electric",
 				  "Normal example text - translate length, not meaning")
 		<< QETApp::tr("QElectroTech",
 				  "Long example text - translate length, not meaning")
@@ -1632,7 +2129,33 @@ void QETApp::receiveMessage(int instanceId, QByteArray message)
 	{
 		QString my_message(str.mid(20));
 		QStringList args_list = QET::splitWithSpaces(my_message);
-		openFiles(QETArguments(args_list));
+
+		// Deferred, not called directly.
+		//
+		// This slot runs inside SingleApplication's readyRead handling:
+		// SingleApplicationPrivate::slotDataAvailable() emits
+		// receivedMessage() synchronously from the socket's readyRead
+		// lambda. openFiles() then loads a project -- seconds of work on
+		// a large one -- and openAndAddProject() puts up a modal
+		// BackupDialog, whose exec() runs a nested event loop while the
+		// socket handler is still on the stack.
+		//
+		// During that nested loop the secondary instance exits, the
+		// connection closes and the QLocalSocket is deleted. When the
+		// dialog is dismissed and the stack unwinds, QMetaObject::
+		// activate() continues emitting on the freed sender and the
+		// process dies. Reported with a backtrace on PR #861;
+		// reproduced on Qt 6.10.2 by dismissing the dialog, which is the
+		// step that makes it fail -- leaving it open never unwinds.
+		//
+		// A zero-timer returns to the event loop first, so the socket
+		// stack is fully unwound before any of this runs.
+		const QETArguments deferred_args{args_list};
+		if (!deferred_args.files().isEmpty())
+			m_files_received = true;
+		QTimer::singleShot(0, this, [this, deferred_args]() {
+			openFiles(deferred_args);
+		});
 	}
 }
 
@@ -1735,8 +2258,16 @@ void QETApp::invertMainWindowVisibility(QWidget *window) {
 	false pour utiliser celles du theme en cours
 */
 void QETApp::useSystemPalette(bool use) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+	// Follow the system light/dark setting again (see useCustomPalette()).
+	qApp->styleHints()->unsetColorScheme();
+#endif
+	// The base palette is always initial_palette_ (see initStyle()); the
+	// setting only decides whether the user's style.css is layered on top.
+	qApp->setPalette(initial_palette_);
+	// A custom color may have switched the icon theme; switch it back.
+	applyIconTheme(initial_palette_);
 	if (use) {
-		qApp->setPalette(initial_palette_);
 		// Drop any stylesheet previously loaded from style.css: with system
 		// colors requested, the palette set just above is what provides them.
 		//
@@ -1754,6 +2285,94 @@ void QETApp::useSystemPalette(bool use) {
 			file.close();
 		}
 	}
+	// Widgets with their own style sheet keep the palette they were
+	// polished with; after a live light/dark switch they would stay in
+	// the old colors (see QET::Palette::refreshStyleSheets).
+	QET::Palette::refreshStyleSheets();
+}
+
+/**
+	@brief QETApp::useCustomPalette
+	Apply a user-chosen color as the application-wide palette.
+	Builds a full QPalette from \a color, keeping the system palette
+	as a fallback for roles we don't touch.
+	@param color the user-chosen base color
+*/
+void QETApp::useCustomPalette(const QColor &color) {
+	if (!color.isValid())
+		return;
+
+	// Derive readable text colors from the chosen color.
+	const bool dark = color.lightness() < 128;
+	const QColor text = dark ? QColor(220, 220, 220) : QColor(30, 30, 30);
+	const QColor disabled_text = dark ? QColor(175, 175, 175) : QColor(128, 128, 128);
+
+	// Slightly lighter/darker for button and window shading.
+	QColor button = color;
+	button = QColor::fromHslF(color.hslHueF(),
+				  color.hslSaturationF(),
+				  dark ? qMin(color.lightnessF() + 0.08, 1.0)
+				       : qMax(color.lightnessF() - 0.08, 0.0));
+	QColor light = QColor::fromHslF(color.hslHueF(),
+					color.hslSaturationF(),
+					dark ? qMin(color.lightnessF() + 0.15, 1.0)
+					     : qMax(color.lightnessF() - 0.15, 0.0));
+	QColor mid = QColor::fromHslF(color.hslHueF(),
+				     color.hslSaturationF(),
+				     dark ? qMin(color.lightnessF() + 0.04, 1.0)
+				          : qMax(color.lightnessF() - 0.04, 0.0));
+	QColor dark_c = QColor::fromHslF(color.hslHueF(),
+					 color.hslSaturationF(),
+					 dark ? qMin(color.lightnessF() - 0.04, 1.0)
+					      : qMax(color.lightnessF() - 0.12, 0.0));
+	QColor shadow = QColor::fromHslF(color.hslHueF(),
+					 color.hslSaturationF(),
+					 dark ? qMin(color.lightnessF() - 0.10, 1.0)
+					      : qMax(color.lightnessF() - 0.20, 0.0));
+
+	QPalette p;
+	// Active and Inactive get the same colors; only Disabled differs.
+	for (auto group : {QPalette::Active, QPalette::Inactive}) {
+		p.setColor(group, QPalette::Window,          color);
+		p.setColor(group, QPalette::WindowText,      text);
+		p.setColor(group, QPalette::Base,            color);
+		p.setColor(group, QPalette::AlternateBase,   button);
+		p.setColor(group, QPalette::Text,            text);
+		p.setColor(group, QPalette::Button,          button);
+		p.setColor(group, QPalette::ButtonText,      text);
+		p.setColor(group, QPalette::BrightText,      dark ? QColor(255,90,90) : Qt::white);
+		p.setColor(group, QPalette::Highlight,       QColor(30, 96, 176));
+		p.setColor(group, QPalette::HighlightedText, Qt::white);
+		p.setColor(group, QPalette::ToolTipBase,     button);
+		p.setColor(group, QPalette::ToolTipText,     text);
+		p.setColor(group, QPalette::Light,           light);
+		p.setColor(group, QPalette::Midlight,        mid);
+		p.setColor(group, QPalette::Mid,             mid);
+		p.setColor(group, QPalette::Dark,            dark_c);
+		p.setColor(group, QPalette::Shadow,          shadow);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+		p.setColor(group, QPalette::Accent,          QColor(30, 96, 176));
+#endif
+	}
+	p.setColor(QPalette::Disabled, QPalette::WindowText, disabled_text);
+	p.setColor(QPalette::Disabled, QPalette::Text,       disabled_text);
+	p.setColor(QPalette::Disabled, QPalette::ButtonText, disabled_text);
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+	// Tell the style whether the chosen color is light or dark. Some
+	// styles draw part of their text from the system color scheme, not
+	// from the palette: the Windows 11 style keeps white menu bar and
+	// toolbar text on a light custom color when Windows is in dark
+	// mode (issue #1591).
+	qApp->styleHints()->setColorScheme(dark ? Qt::ColorScheme::Dark
+	                                        : Qt::ColorScheme::Light);
+#endif
+	qApp->setPalette(p);
+	qApp->setStyleSheet(QString());
+
+	// Switch icon theme to match light/dark.
+	applyIconTheme(p);
+	QET::Palette::refreshStyleSheets();
 }
 
 /**
@@ -1812,9 +2431,33 @@ void QETApp::checkRemainingWindows()
 	\~ @see openProjectFiles openElementFiles
 */
 void QETApp::openFiles(const QETArguments &args) {
-	openProjectFiles(args.projectFiles());
+	QStringList projects = args.projectFiles();
+		//A project is being read while its progress dialog is up, and the
+		//dialog lets events through. A project handed over now (by the
+		//system or by another instance) would be read inside that one,
+		//which then resumes with the dialog the second one has closed, and
+		//crashes (#1978). It is opened once the dialog is gone
+	if (!projects.isEmpty() && DialogWaiting::hasInstance()) {
+		for (const QString &project : std::as_const(projects))
+			if (!m_waiting_projects.contains(project))
+				m_waiting_projects << project;
+		projects.clear();
+		connect(DialogWaiting::instance(), &QObject::destroyed,
+			this, &QETApp::openWaitingProjects,
+			Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+	}
+	openProjectFiles(projects);
 	openElementFiles(args.elementFiles());
 	openTitleBlockTemplateFiles(args.titleBlockTemplateFiles());
+}
+
+/**
+	@brief QETApp::openWaitingProjects
+	Open the projects given to openFiles() while a project was read
+*/
+void QETApp::openWaitingProjects()
+{
+	openFiles(QETArguments(std::exchange(m_waiting_projects, {})));
 }
 
 /**
@@ -1975,6 +2618,7 @@ void QETApp::openTitleBlockTemplate(const TitleBlockTemplateLocation &location,
 	qet_template_editor -> setOpenForDuplication(duplicate);
 	qet_template_editor -> edit(location);
 	qet_template_editor -> show();
+	qet_template_editor -> readSettingsState();  // must run after show() in Qt6
 }
 
 /**
@@ -1986,6 +2630,7 @@ void QETApp::openTitleBlockTemplate(const QString &filepath) {
 	QETTitleBlockTemplateEditor *qet_template_editor = new QETTitleBlockTemplateEditor();
 	qet_template_editor -> edit(filepath);
 	qet_template_editor -> show();
+	qet_template_editor -> readSettingsState();  // must run after show() in Qt6
 }
 
 /**
@@ -2038,6 +2683,21 @@ void QETApp::openTitleBlockTemplateFiles(const QStringList &files_list) {
 */
 void QETApp::configureQET()
 {
+	openConfigDialog(false);
+}
+
+/**
+	@brief QETApp::configureQETMaterialsList
+	Open the QElectroTech configuration dialog directly on the materials
+	list settings tab.
+*/
+void QETApp::configureQETMaterialsList()
+{
+	openConfigDialog(true);
+}
+
+void QETApp::openConfigDialog(bool focus_materials_list)
+{
 	// determine the parent widget to use for the dialog
 	// determine le widget parent a utiliser pour le dialogue
 	QWidget *parent_widget = qApp->activeWindow();
@@ -2045,16 +2705,25 @@ void QETApp::configureQET()
 	// create dialogue
 	// cree le dialogue
 	ConfigDialog cd;
-	cd.setWindowTitle(tr("Configurer QElectroTech", "window title"));
+	cd.setWindowTitle(tr("Configure QElectroTech", "window title"));
 	// ApplicationModal so no other window can dispatch events while the dialog
 	// holds raw pointers derived from the current project list.  Same class of
 	// bug as ProjectPropertiesDialog — see issue #527.
 	cd.setWindowModality(Qt::ApplicationModal);
-	cd.addPage(new GeneralConfigurationPage());
+	auto *general_page = new GeneralConfigurationPage();
+	cd.addPage(general_page);
 	cd.addPage(new NewDiagramPage());
 	cd.addPage(new ExportConfigPage());
 	cd.addPage(new PrintConfigPage());
-	cd.addPage(new ShortcutsConfigPage());
+		//The toolbar, shortcut bar, keyboard and gesture pages are in the
+		//Customise window (customizeQET()), not here as well (#1319)
+#ifdef QET_SPACEMOUSE_SUPPORT
+	cd.addPage(new SpaceMouseConfigPage());
+#endif
+
+	if (focus_materials_list) {
+		general_page->focusMaterialsListSettings();
+	}
 
 	// associates the dialog with a possible parent widget
 	// associe le dialogue a un eventuel widget parent
@@ -2070,6 +2739,277 @@ void QETApp::configureQET()
 	// affiche le dialogue puis evite de le lier a un quelconque widget parent
 	cd.exec();
 	cd.setParent(nullptr, cd.windowFlags());
+	emit textGridChanged();
+
+#ifdef QET_SPACEMOUSE_SUPPORT
+	if (m_space_mouse_listener) {
+		m_space_mouse_listener->reloadSettings();
+	}
+#endif
+}
+
+/**
+	@brief QETApp::customizeQET
+	Open the Customise window: the toolbar, shortcut bar, keyboard and
+	gesture pages of the configuration dialog, as tabs of one window.
+	@param tab : the tab to show first
+*/
+void QETApp::customizeQET(int tab)
+{
+	QWidget *parent_widget = qApp->activeWindow();
+
+	CustomizeDialog dialog;
+		//Same reason as the configuration dialog (#527)
+	dialog.setWindowModality(Qt::ApplicationModal);
+	dialog.addPage(new ToolbarsConfigPage());
+	dialog.addPage(new ToolbarCommandsConfigPage());
+	dialog.addPage(new ShortcutBarConfigPage());
+	dialog.addPage(new ShortcutsConfigPage());
+	dialog.addPage(new GesturesConfigPage());
+	if (auto *tabs = dialog.findChild<QTabWidget *>(QStringLiteral("customizeTabs"))) {
+		tabs->setCurrentIndex(tab);
+	}
+	QET::trackDialogGeometry(&dialog);
+
+	if (parent_widget) {
+		dialog.setParent(parent_widget, dialog.windowFlags());
+	}
+	dialog.exec();
+	dialog.setParent(nullptr, dialog.windowFlags());
+}
+
+namespace {
+/**
+	@brief partLabel
+	@return the name of @a part shown to the user
+*/
+QString partLabel(ConfigProfile::Part part)
+{
+	switch (part) {
+		case ConfigProfile::Part::Controls:
+			return QETApp::tr("Toolbars, keyboard shortcuts, mouse and trackpad gestures");
+		case ConfigProfile::Part::NewProject:
+			return QETApp::tr("Defaults for new projects: folio, title block, "
+							  "wires, numbering");
+		case ConfigProfile::Part::Other:
+			return QETApp::tr("All other settings: appearance, grid, language...");
+		case ConfigProfile::Part::Folders:
+			return QETApp::tr("Folders of the collections");
+	}
+	return QString();
+}
+
+/**
+	@brief choosePartsToSave
+	Ask which parts of the settings to save, all of them ticked to begin
+	with.
+	@return the parts chosen, or an empty list if the user cancelled
+*/
+QList<ConfigProfile::Part> choosePartsToSave(QWidget *parent)
+{
+	QDialog dialog(parent);
+	dialog.setWindowTitle(QETApp::tr("Save settings as...", "dialog title"));
+
+	auto *layout = new QVBoxLayout(&dialog);
+	layout->addWidget(new QLabel(QETApp::tr("Settings to save:"), &dialog));
+
+	QMap<ConfigProfile::Part, QCheckBox *> boxes;
+	for (ConfigProfile::Part part : ConfigProfile::choosableParts()) {
+		auto *box = new QCheckBox(partLabel(part), &dialog);
+		box->setChecked(true);
+		layout->addWidget(box);
+		boxes.insert(part, box);
+	}
+
+	auto *note = new QLabel(QETApp::tr("The folders of your collections are "
+									   "saved only when every part is ticked."),
+							&dialog);
+	note->setWordWrap(true);
+	layout->addWidget(note);
+
+	auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok
+										 | QDialogButtonBox::Cancel,
+										 &dialog);
+	layout->addWidget(buttons);
+	QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+	QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+
+		//Nothing ticked, nothing to save
+	auto update_ok = [&boxes, buttons]() {
+		bool any = false;
+		for (QCheckBox *box : std::as_const(boxes)) {
+			any = any || box->isChecked();
+		}
+		buttons->button(QDialogButtonBox::Ok)->setEnabled(any);
+	};
+	for (QCheckBox *box : std::as_const(boxes)) {
+		QObject::connect(box, &QCheckBox::toggled, &dialog, update_ok);
+	}
+
+	if (dialog.exec() != QDialog::Accepted) {
+		return {};
+	}
+
+	QList<ConfigProfile::Part> parts;
+	for (ConfigProfile::Part part : ConfigProfile::choosableParts()) {
+		if (boxes.value(part)->isChecked()) {
+			parts << part;
+		}
+	}
+	return parts;
+}
+}
+
+/**
+	@brief QETApp::exportConfiguration
+	Save the settings of QElectroTech to a file the user chooses, to keep
+	them as a named profile or copy them to another computer (discussion
+	#610). The file is always written in the ini format, whatever the
+	platform stores its live settings in, so a profile saved on Windows
+	loads on Linux and macOS. See ConfigProfile for the keys left out.
+
+	The user first chooses which parts of the settings to save, to share
+	the defaults for new projects alone for example (discussion #1405).
+*/
+void QETApp::exportConfiguration()
+{
+	QWidget *parent_widget = qApp->activeWindow();
+
+	const QList<ConfigProfile::Part> parts = choosePartsToSave(parent_widget);
+	if (parts.isEmpty()) {
+		return;
+	}
+
+	QString path = QFileDialog::getSaveFileName(
+				parent_widget,
+				tr("Save settings as...", "dialog title"),
+				QString(),
+				tr("QElectroTech settings (*.conf)", "file dialog filter"));
+	if (path.isEmpty()) {
+		return;
+	}
+	if (!path.endsWith(QLatin1String(".conf"), Qt::CaseInsensitive)) {
+		path += QLatin1String(".conf");
+	}
+
+	QSettings live_settings;
+	QSettings file_settings(path, QSettings::IniFormat);
+	ConfigProfile::exportTo(live_settings, file_settings, parts);
+
+	if (file_settings.status() != QSettings::NoError) {
+		QET::QetMessageBox::critical(
+					parent_widget,
+					tr("Error", "message box title"),
+					tr("Cannot save the settings to “%1”.").arg(path));
+	}
+}
+
+/**
+	@brief QETApp::importConfiguration
+	Replace the settings of QElectroTech with a file saved by
+	exportConfiguration(), then close QElectroTech. A file holding only
+	some parts of the settings replaces only those parts. A file holding
+	only the defaults for new projects needs no restart: they are read
+	again for every new project.
+
+	The settings are read by each part of QElectroTech when it starts, and
+	there is no signal telling all of them that a setting changed, so the
+	new settings are applied by starting QElectroTech again. That restart
+	is left to the user: a second copy started from here would find this
+	one still running, hand its arguments over to it and exit (main.cpp).
+*/
+void QETApp::importConfiguration()
+{
+	QWidget *parent_widget = qApp->activeWindow();
+
+	const QString path = QFileDialog::getOpenFileName(
+				parent_widget,
+				tr("Load settings...", "dialog title"),
+				lastFileDir(QString()),
+				tr("QElectroTech settings (*.conf)", "file dialog filter"));
+	if (path.isEmpty()) {
+		return;
+	}
+	rememberFileDir(path);
+
+	QSettings file_settings(path, QSettings::IniFormat);
+	const QList<ConfigProfile::Part> parts = ConfigProfile::partsOf(file_settings);
+	if (file_settings.status() != QSettings::NoError
+		|| !ConfigProfile::isProfile(file_settings)
+		|| parts.isEmpty())
+	{
+		QET::QetMessageBox::critical(
+					parent_widget,
+					tr("Error", "message box title"),
+					tr("“%1” is not a settings file saved by QElectroTech.").arg(path));
+		return;
+	}
+
+	const bool complete = parts.contains(ConfigProfile::Part::Folders);
+	const bool restart = ConfigProfile::needsRestart(parts);
+	QString question;
+	if (complete) {
+		question = tr("These settings will replace your current ones, except the "
+					  "window layout and the list of recent files.\n"
+					  "\n"
+					  "QElectroTech will then close. Start it again to use the new "
+					  "settings.\n"
+					  "\n"
+					  "Do you want to continue?");
+	} else {
+		QStringList labels;
+		for (ConfigProfile::Part part : parts) {
+			labels << QStringLiteral("• ") + partLabel(part);
+		}
+		question = tr("These settings will replace your current ones for:\n"
+					  "%1\n"
+					  "All your other settings are kept.")
+				   .arg(labels.join(QLatin1Char('\n')));
+		question += QStringLiteral("\n\n");
+		question += restart
+				? tr("QElectroTech will then close. Start it again to use the new "
+					 "settings.")
+				: tr("Projects already open keep their own defaults.");
+		question += QStringLiteral("\n\n") + tr("Do you want to continue?");
+	}
+
+		//Said before anything closes: once the last window is closed,
+		//QElectroTech quits by itself (checkRemainingWindows()).
+	const auto answer = QET::QetMessageBox::question(
+				parent_widget,
+				tr("Load settings", "message box title"),
+				question,
+				QMessageBox::Yes | QMessageBox::No,
+				QMessageBox::No);
+	if (answer != QMessageBox::Yes) {
+		return;
+	}
+
+	if (!restart) {
+		QSettings live_settings;
+		ConfigProfile::importFrom(file_settings, live_settings);
+		QET::QetMessageBox::information(
+					parent_widget,
+					tr("Load settings", "message box title"),
+					tr("The settings are loaded. They are used for the next "
+					   "new project."));
+		return;
+	}
+
+		//Asks to save any modified project, as quitQET() does. The settings
+		//are only replaced once every editor is closed, so that the editors
+		//saving their own settings on close cannot overwrite them, and a
+		//cancelled close leaves them untouched.
+	if (!closeEveryEditor()) {
+		return;
+	}
+
+	QSettings live_settings;
+	ConfigProfile::importFrom(file_settings, live_settings);
+		//~QETApp() saves the colour dialog's custom colours on exit: load
+		//the profile's into it first, or the old ones overwrite them
+	QET::loadCustomColors();
+	qApp->quit();
 }
 
 /**
@@ -2108,6 +3048,42 @@ QList<QWidget *> QETApp::floatingToolbarsAndDocksForMainWindow(
 	return(widgets);
 }
 
+
+/**
+	@brief QETApp::applyDirectoryArguments
+	Apply the folder options (--common-elements-dir=, --common-tbt-dir=,
+	--config-dir=, --data-dir=, --lang-dir=) of @p arguments. Static, so
+	the headless export and --run in main() can apply them too: they
+	return before a QETApp exists.
+*/
+void QETApp::applyDirectoryArguments(const QETArguments &arguments)
+{
+#ifdef QET_ALLOW_OVERRIDE_CED_OPTION
+	if (arguments.commonElementsDirSpecified()) {
+		overrideCommonElementsDir(arguments.commonElementsDir());
+	}
+#endif
+#ifdef QET_ALLOW_OVERRIDE_CTBTD_OPTION
+	if (arguments.commonTitleBlockTemplatesDirSpecified()) {
+		overrideCommonTitleBlockTemplatesDir(
+				arguments.commonTitleBlockTemplatesDir());
+	}
+#endif
+#ifdef QET_ALLOW_OVERRIDE_CD_OPTION
+	if (arguments.configDirSpecified()) {
+		overrideConfigDir(arguments.configDir());
+	}
+#endif
+#ifdef QET_ALLOW_OVERRIDE_DD_OPTION
+	if (arguments.dataDirSpecified()) {
+		overrideDataDir(arguments.dataDir());
+	}
+#endif
+
+	if (arguments.langDirSpecified()) {
+		overrideLangDir(arguments.langDir());
+	}
+}
 
 /**
 	@brief QETApp::parseArguments
@@ -2150,32 +3126,7 @@ void QETApp::parseArguments()
 	// analyze the arguments
 	// analyse les arguments
 	qet_arguments_ = QETArguments(arguments_list);
-
-#ifdef QET_ALLOW_OVERRIDE_CED_OPTION
-	if (qet_arguments_.commonElementsDirSpecified()) {
-		overrideCommonElementsDir(qet_arguments_.commonElementsDir());
-	}
-#endif
-#ifdef QET_ALLOW_OVERRIDE_CTBTD_OPTION
-	if (qet_arguments_.commonTitleBlockTemplatesDirSpecified()) {
-		overrideCommonTitleBlockTemplatesDir(
-				qet_arguments_.commonTitleBlockTemplatesDir());
-	}
-#endif
-#ifdef QET_ALLOW_OVERRIDE_CD_OPTION
-	if (qet_arguments_.configDirSpecified()) {
-		overrideConfigDir(qet_arguments_.configDir());
-	}
-#endif
-#ifdef QET_ALLOW_OVERRIDE_DD_OPTION
-	if (qet_arguments_.dataDirSpecified()) {
-		overrideDataDir(qet_arguments_.dataDir());
-	}
-#endif
-
-	if (qet_arguments_.langDirSpecified()) {
-		overrideLangDir(qet_arguments_.langDir());
-	}
+	applyDirectoryArguments(qet_arguments_);
 
 	if (qet_arguments_.printLicenseRequested()) {
 		printLicense();
@@ -2201,9 +3152,9 @@ void QETApp::parseArguments()
 void QETApp::initSplashScreen()
 {
 	if (non_interactive_execution_) return;
-	m_splash_screen = new QSplashScreen(QPixmap(":/ico/splash.png"));
+	m_splash_screen = new QSplashScreen(QPixmap(":/ico/app/splash.png"));
 	m_splash_screen -> show();
-	setSplashScreenStep(tr("Chargement...", "splash screen caption"));
+	setSplashScreenStep(tr("Loading...", "splash screen caption"));
 }
 
 /**
@@ -2281,16 +3232,98 @@ void QETApp::initFonts()
 }
 
 /**
+	@brief QETApp::initIconTheme
+	Register QET's two icon themes ("qet" and "qet-dark", see
+	misc/make_icon_themes.py and ico/icon-themes.qrc) and pick the one
+	matching the current palette. Must run before QET::Icons::initIcons(),
+	which looks icons up by name.
+*/
+void QETApp::initIconTheme()
+{
+	QStringList paths = QIcon::themeSearchPaths();
+	paths.prepend(QStringLiteral(":/ico/themes"));
+	QIcon::setThemeSearchPaths(paths);
+	applyIconTheme(qApp->palette());
+}
+
+/**
+	@brief QETApp::applyIconTheme
+	Select "qet-dark" for a dark palette, "qet" otherwise. Icons created
+	with QIcon::fromTheme() re-resolve on their next paint, so this can be
+	called again whenever the palette changes.
+*/
+void QETApp::applyIconTheme(const QPalette &palette)
+{
+	QIcon::setThemeName(QET::Palette::isDark(palette)
+	                    ? QStringLiteral("qet-dark")
+	                    : QStringLiteral("qet"));
+}
+
+/**
 	@brief QETApp::initStyle
 	Setup the gui style
 */
 void QETApp::initStyle()
 {
+	// Wrap the running style so icons get a hover state (see qetstyle.h).
+	// The proxy keeps the base style's object name, so the Fusion checks
+	// below still see "fusion".
+	if (!qobject_cast<QETStyle *>(qApp->style()))
+		qApp->setStyle(new QETStyle(QStyleFactory::create(qApp->style()->objectName())));
+
 	initial_palette_ = qApp->palette();
+
+#ifdef Q_OS_MACOS
+	// main.cpp forces the Fusion style on macOS, but the palette Qt hands
+	// us there is the one its platform theme builds for the native style:
+	// Window, Button and Base share one color, and in dark mode the
+	// Inactive ButtonText is black. Fusion draws its frames, gradients and
+	// combo box text from those roles, so controls lose their edges and
+	// combo text goes black once the window loses focus. Replace it with a
+	// palette laid out the way Fusion expects (see qetpalette.h).
+	//
+	// macOS only: on Linux, Fusion is Qt's default style on desktops
+	// without a platform theme, and the palette there carries the user's
+	// desktop colors, which must stay in effect. Making Fusion and this
+	// palette the default everywhere is discussed in #870.
+	if (QET::Palette::styleIsFusion(qApp->style()))
+		initial_palette_ = QET::Palette::forFusion(initial_palette_);
+#endif
+	applyIconTheme(initial_palette_);
 
 	//Apply or not the system style
 	QSettings settings;
-	useSystemPalette(settings.value("usesystemcolors", true).toBool());
+	if (settings.value("usesystemcolors", true).toBool()) {
+		useSystemPalette(true);
+	} else if (settings.contains("customapplicationcolor")) {
+		useCustomPalette(QColor(settings.value("customapplicationcolor").toString()));
+	} else {
+		useSystemPalette(false);
+	}
+
+#if defined(Q_OS_MACOS) && QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+	// Setting an application palette stops Qt from following the OS
+	// light/dark switch on its own, so follow it here. The platform accent
+	// color is not reachable any more at this point; the palette's own
+	// selection blue is used instead.
+	connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this,
+	        [this](Qt::ColorScheme scheme)
+	{
+		if (!QET::Palette::styleIsFusion(qApp->style()))
+			return;
+		QSettings settings;
+		// A custom color keeps its palette whatever the OS does; it also
+		// requests its own color scheme, which lands here too.
+		if (!settings.value("usesystemcolors", true).toBool()
+		    && settings.contains("customapplicationcolor"))
+			return;
+		initial_palette_ = scheme == Qt::ColorScheme::Dark
+		                   ? QET::Palette::fusionDark()
+		                   : QET::Palette::fusionLight();
+		applyIconTheme(initial_palette_);
+		useSystemPalette(settings.value("usesystemcolors", true).toBool());
+	});
+#endif
 }
 
 /**
@@ -2363,44 +3396,44 @@ void QETApp::initConfiguration()
 */
 void QETApp::initSystemTray()
 {
-	setSplashScreenStep(tr("Chargement... icône du systray",
+	setSplashScreenStep(tr("Loading... Systray icon",
 				   "splash screen caption"));
 	// initialization of the icon menus in the systray
 	// initialisation des menus de l'icone dans le systray
 	menu_systray = new QMenu(tr("QElectroTech", "systray menu title"));
 
 	quitter_qet       = new QAction(QET::Icons::ApplicationExit,
-					tr("&Quitter"),this);
+					tr("&Quit"),this);
 	reduce_appli      = new QAction(QET::Icons::Hide,
-					tr("&Masquer"),this);
+					tr("&Hide"),this);
 	restore_appli     = new QAction(QET::Icons::Restore,
-					tr("&Restaurer"),this);
+					tr("&Show"),this);
 	reduce_diagrams   = new QAction(QET::Icons::Hide,
-					tr("&Masquer tous les éditeurs de schéma"),
+					tr("&Hide diagram editor"),
 					this);
 	restore_diagrams  = new QAction(QET::Icons::Restore,
-					tr("&Restaurer tous les éditeurs de schéma"),
+					tr("&Show diagram editors"),
 					this);
 	reduce_elements   = new QAction(QET::Icons::Hide,
-					tr("&Masquer tous les éditeurs d'élément"),
+					tr("&Hide element editor"),
 					this);
 	restore_elements  = new QAction(QET::Icons::Restore,
-					tr("&Restaurer tous les éditeurs d'élément"),
+					tr("&Show element editor"),
 					this);
 	reduce_templates  = new QAction(QET::Icons::Hide,
-					tr("&Masquer tous les éditeurs de cartouche",
+					tr("&Hide title block template editor",
 					   "systray submenu entry"), this);
 	restore_templates = new QAction(QET::Icons::Restore,
-					tr("&Restaurer tous les éditeurs de cartouche",
+					tr("&Show title block template editors",
 					   "systray submenu entry"), this);
 	new_diagram       = new QAction(QET::Icons::WindowNew,
-					tr("&Nouvel éditeur de schéma"),this);
+					tr("&New diagram editor"),this);
 	new_element       = new QAction(QET::Icons::WindowNew,
-					tr("&Nouvel éditeur d'élément"),this);
+					tr("&New element editor"),this);
 
-	quitter_qet   -> setStatusTip(tr("Ferme l'application QElectroTech"));
-	reduce_appli  -> setToolTip(tr("Réduire QElectroTech dans le systray"));
-	restore_appli -> setToolTip(tr("Restaurer QElectroTech"));
+	quitter_qet   -> setStatusTip(tr("Closes QElectroTech"));
+	reduce_appli  -> setToolTip(tr("Reduces QElectroTech into the systray"));
+	restore_appli -> setToolTip(tr("Restore QElectroTech"));
 
 	connect(quitter_qet, &QAction::triggered, this, &QETApp::quitQET);
 	connect(reduce_appli, &QAction::triggered, this, &QETApp::reduceEveryEditor);
@@ -2416,7 +3449,19 @@ void QETApp::initSystemTray()
 
 	// initialization of the systray icon
 	// initialisation de l'icone du systray
-	m_qsti = new QSystemTrayIcon(QET::Icons::QETLogo, this);
+	//Pixels only: the logo comes from QElectroTech's own icon theme,
+	//bundled in its resources, so it carries the theme name "qet".
+	//On Linux the tray (StatusNotifierItem) then sends only that name,
+	//which the panel -- another process, without those resources --
+	//cannot resolve, and the slot stays empty. Each size at a device
+	//pixel ratio of 1, so a HiDPI screen does not double them.
+	QIcon tray_icon;
+	for (int size : {16, 22, 24, 32, 48, 64, 128, 256}) {
+		const QPixmap pixmap = QET::Icons::QETLogo.pixmap(QSize(size, size), 1.0);
+		if (!pixmap.isNull())
+			tray_icon.addPixmap(pixmap);
+	}
+	m_qsti = new QSystemTrayIcon(tray_icon.isNull() ? QET::Icons::QETLogo : tray_icon, this);
 	m_qsti -> setToolTip(tr("QElectroTech", "systray icon tooltip"));
 	connect(m_qsti, &QSystemTrayIcon::activated, this, &QETApp::systray);
 	m_qsti -> setContextMenu(menu_systray);
@@ -2511,7 +3556,7 @@ void QETApp::buildSystemTrayMenu()
 
 	// add schema editors in a submenu
 	// ajoute les editeurs de schemas dans un sous-menu
-	QMenu *diagrams_submenu = menu_systray -> addMenu(tr("Éditeurs de schémas"));
+	QMenu *diagrams_submenu = menu_systray -> addMenu(tr("Diagram editors"));
 	diagrams_submenu -> addAction(reduce_diagrams);
 	diagrams_submenu -> addAction(restore_diagrams);
 	diagrams_submenu -> addAction(new_diagram);
@@ -2521,7 +3566,7 @@ void QETApp::buildSystemTrayMenu()
 
 	// add item editors to the menu
 	// ajoute les editeurs d'elements au menu
-	QMenu *elements_submenu = menu_systray -> addMenu(tr("Éditeurs d'élément"));
+	QMenu *elements_submenu = menu_systray -> addMenu(tr("Element editors"));
 	elements_submenu -> addAction(reduce_elements);
 	elements_submenu -> addAction(restore_elements);
 	elements_submenu -> addAction(new_element);
@@ -2532,7 +3577,7 @@ void QETApp::buildSystemTrayMenu()
 
 	// add title block template editors in a submenu
 	// add title block template editors in a submenu
-	QMenu *tbtemplates_submenu = menu_systray -> addMenu(tr("Éditeurs de cartouche",
+	QMenu *tbtemplates_submenu = menu_systray -> addMenu(tr("Title block template editors",
 								"systray menu entry"));
 	tbtemplates_submenu -> addAction(reduce_templates);
 	tbtemplates_submenu -> addAction(restore_templates);
@@ -2561,69 +3606,139 @@ void QETApp::checkBackupFiles()
 	{
 		for (QETProject *project : registeredProjects().values())
 		{
-			/* We must adjust with the flag
-			 * QUrl::StripTrailingSlash to compare a path formatted
-			 * like the path returned by KAutoSaveFile
-			 */
-			const QString path = QUrl::fromLocalFile(
-						project->filePath()).adjusted(
-						QUrl::RemoveScheme
-						| QUrl::StripTrailingSlash).path();
-			if (kasf->managedFile() == path) {
+			if (QET::autosaveManagedFilePath(kasf->managedFile())
+				== project->filePath()) {
 				stale_files.removeOne(kasf);
 			}
 		}
 	}
 
-	if (stale_files.isEmpty()) {
-		// Only offer an unretrieved crash dump when there's no project
-		// to recover this run -- discussion #644 step 5 is explicit
-		// that the two prompts must never both show at once.
-		checkCrashDump();
-		return;
+		//Not asked: the backup files are kept, and offered again once the
+		//question is switched back on
+	QSettings settings;
+	if (!settings.value(QStringLiteral("projects/offer_backups"), true).toBool()) {
+			//Said in the status bar, so the work to recover is not
+			//forgotten
+		if (!stale_files.isEmpty()) {
+			const int count = stale_files.count();
+			QTimer::singleShot(0, this, [this, count]() {
+				const QList<QETDiagramEditor *> editors = diagramEditors();
+				if (!editors.isEmpty())
+					editors.first()->statusBar()->showMessage(
+						tr("%n automatic backup(s) kept and not offered: Settings > General, "
+						   "\"Offer to restore automatic backups at start\"", "", count),
+						20000);
+			});
+		}
+		stale_files.clear();
 	}
 
-	QString text;
-	if(stale_files.size() == 1) {
-		text.append(tr("<b>Le fichier de restauration suivant a été trouvé,<br>"
-					   "Voulez-vous l'ouvrir ?</b><br>"));
-	} else {
-		text.append(tr("<b>Les fichiers de restauration suivant on été trouvé,<br>"
-					   "Voulez-vous les ouvrir ?</b><br>"));
-	}
-	for(const KAutoSaveFile *kasf : stale_files)
-	{
-#	ifdef Q_OS_WIN
-	//Remove the first character '/' before the name of the drive
-	text.append("<br>" + kasf->managedFile().path().remove(0,1));
-#	else
-	text.append("<br>" + kasf->managedFile().path());
-#	endif
+		//The working copies left by projects open when QElectroTech did not
+		//close normally (QET-SQL-FORMAT S3z3). Those with nothing to
+		//recover are deleted even with the setting off; the others wait
+		//for it to be turned on.
+	QList<WorkingCopyRecovery::LeftWorkingCopy> working_copies =
+			WorkingCopyRecovery::leftWorkingCopies(projectDataBase::workingCopyDir());
+	if (!QetSettings::workingCopyRecovery()) {
+		working_copies.clear();
 	}
 
-	//Open backup file
-	if (QET::QetMessageBox::question(nullptr,
-					 tr("Fichier de restauration"),
-					 text,
-					 QMessageBox::Ok
-					 |QMessageBox::Cancel
-					 )
-			== QMessageBox::Ok)
+	if (!stale_files.isEmpty() || !working_copies.isEmpty()) {
+		offerBackupFiles(stale_files, working_copies);
+	}
+
+	// Discussion #644 step 5 asks that the recovery prompt and the crash
+	// report never show at the same time -- not that the report be dropped
+	// whenever there is something to recover. Offering it here, once the
+	// recovery prompt has been answered, keeps the two sequential without
+	// losing the report after the most common crash there is: one with a
+	// project open, which always leaves a stale file behind, so the report
+	// was unreachable in exactly the case it is most wanted (issue #901).
+	checkCrashDump();
+}
+
+/**
+	@brief QETApp::offerBackupFiles
+	Ask whether to reopen the recovery files left by a previous run, and
+	open or discard them accordingly. A project can leave several recovery
+	files, one per snapshot (@see QETProject::writeBackup): they are grouped
+	by project, and the user picks which one to reopen, the newest by default.
+	@param stale_files : the recovery files to offer
+	@param working_copies : the working copies to offer, above the recovery
+	files of their project. Deleted once opened, or if not picked.
+*/
+void QETApp::offerBackupFiles(const QList<KAutoSaveFile *> &stale_files,
+			      const QList<WorkingCopyRecovery::LeftWorkingCopy> &working_copies)
+{
+		//Group the snapshots by the project they recover, newest first.
+	QHash<QString, QList<KAutoSaveFile *>> groups;
+	for (KAutoSaveFile *kasf : stale_files) {
+		groups[kasf->managedFile().path()].append(kasf);
+	}
+	for (auto &snapshots : groups) {
+		std::sort(snapshots.begin(), snapshots.end(),
+			[](KAutoSaveFile *a, KAutoSaveFile *b) {
+				return QFileInfo(*a).lastModified()
+					 > QFileInfo(*b).lastModified();
+			});
+	}
+
+	QHash<QString, WorkingCopyRecovery::LeftWorkingCopy> copy_for_key;
+	QHash<QString, QDateTime> committed;
+	for (const auto &copy : working_copies) {
+			//Keyed as the recovery files are, by the path of a URL
+		const QString key = copy.project_file.isEmpty()
+				? BackupRestoreDialog::neverSavedKey(copy.path)
+				: QUrl::fromLocalFile(copy.project_file).path();
+			//Newest first: a second copy of the same project is older
+		if (copy_for_key.contains(key)) {
+			WorkingCopyRecovery::remove(copy.path);
+			continue;
+		}
+		copy_for_key.insert(key, copy);
+		committed.insert(key, copy.committed);
+	}
+
+	BackupRestoreDialog dialog(groups, nullptr, committed);
+	if (dialog.exec() == QDialog::Accepted)
 	{
+		QList<WorkingCopyRecovery::LeftWorkingCopy> copies_to_open;
+		const QStringList picked = dialog.selectedWorkingCopies();
+		for (auto it = copy_for_key.constBegin(); it != copy_for_key.constEnd(); ++it) {
+			if (picked.contains(it.key())) {
+				copies_to_open << it.value();
+			} else {
+				WorkingCopyRecovery::remove(it.value().path);
+			}
+		}
+
+			//The snapshots not picked are no longer needed.
+		for (KAutoSaveFile *discarded : dialog.discardedFiles())
+		{
+			discarded->open(QIODevice::ReadWrite);
+			delete discarded;
+		}
+
+		const QList<KAutoSaveFile *> to_open = dialog.selectedFiles();
 		//If there are open editors, find those that are visible
 		if (diagramEditors().count())
 		{
 			diagramEditors().first()->setVisible(true);
-			diagramEditors().first()->openBackupFiles(stale_files);
+			diagramEditors().first()->openBackupFiles(to_open);
+			diagramEditors().first()->openWorkingCopies(copies_to_open);
 		}
 		else
 		{
 			QETDiagramEditor *editor = new QETDiagramEditor();
-			editor->openBackupFiles(stale_files);
+			editor->openBackupFiles(to_open);
+			editor->openWorkingCopies(copies_to_open);
 		}
 	}
 	else //Clear backup file
 	{
+		for (const auto &copy : std::as_const(copy_for_key)) {
+			WorkingCopyRecovery::remove(copy.path);
+		}
 		//Remove the stale files
 		for (KAutoSaveFile *stale : stale_files)
 		{
@@ -2643,23 +3758,28 @@ void QETApp::checkBackupFiles()
 void QETApp::checkCrashDump()
 {
 	QetLogger &logger = QetLogger::instance();
-	if (!logger.hasPendingCrashDump()) {
+
+	// Listed once, then used both to build the contents and to delete
+	// below. Re-listing after the dialog closes would delete a dump
+	// written while it was open, unseen -- see clearPendingCrashDump().
+	const QStringList offered = logger.pendingCrashDumpFiles();
+	if (offered.isEmpty()) {
 		return;
 	}
 
-	const QByteArray content = logger.pendingCrashDumpContents();
+	const QByteArray content = logger.pendingCrashDumpContents(offered);
 
 	DiagnosticsReportDialog dialog(
-			tr("Rapport de plantage"),
-			tr("QElectroTech ne s'est pas fermé correctement lors de sa dernière exécution.\n"
-			   "Voici les derniers messages enregistrés avant l'arrêt -- vous pouvez les "
-			   "enregistrer pour les joindre à un rapport de bug."),
+			tr("Crash report"),
+			tr("QElectroTech did not close correctly the last time it was run.\n"
+			   "Here are the last messages logged before it closed — you can save them to "
+			   "include them in a bug report."),
 			content);
 	dialog.exec();
 
 	// Offered once, then marked retrieved -- regardless of whether the
 	// user chose to save it -- so it is never offered a second time.
-	logger.clearPendingCrashDump();
+	logger.clearPendingCrashDump(offered);
 }
 
 /**
@@ -2673,9 +3793,9 @@ void QETApp::showDiagnosticsReport()
 	const QByteArray content = QetLogger::instance().buildDiagnosticsReport();
 
 	DiagnosticsReportDialog dialog(
-			tr("Rapport de diagnostic"),
-			tr("Ceci contient les derniers messages de journalisation de cette session. "
-			   "Vérifiez le contenu avant de le joindre à un rapport de bug public."),
+			tr("Diagnostic report"),
+			tr("This contains the latest log entries for this session. Please check the "
+			   "contents before attaching it to a public bug report."),
 			content);
 	dialog.exec();
 }
@@ -2754,27 +3874,28 @@ bool QETApp::eventFilter(QObject *object, QEvent *e) {
 void QETApp::printHelp()
 {
 	QString help(
-		tr("Usage : ")
+		tr("Usage: ")
 		+ QFileInfo(qApp->applicationFilePath()).fileName()
-		+ tr(" [options] [fichier]...\n\n")
-		+ tr("QElectroTech, une application de réalisation de schémas électriques.\n\n"
-		"Options disponibles : \n"
-		"  --help                        Afficher l'aide sur les options\n"
-		"  -v, --version                 Afficher la version\n"
-		"  --license                     Afficher la licence\n")
+		+ tr(" [options] [file]...\n\n")
+		+ tr("QElectroTech, an application to design electric diagrams.\n"
+		"\n"
+		"Available options: \n"
+		"  --help                        Display this help\n"
+		"  -v, --version                 Display the version\n"
+		"  --license                     Display the license\n")
 #ifdef QET_ALLOW_OVERRIDE_CED_OPTION
-		+ tr("  --common-elements-dir=DIR     Definir le dossier de la collection d'elements\n")
+		+ tr("  --common-elements-dir=DIR     Define the elements collection directory\n")
 #endif
 #ifdef QET_ALLOW_OVERRIDE_CTBTD_OPTION
-		+ tr("  --common-tbt-dir=DIR          Definir le dossier de la collection de modeles de cartouches\n")
+		+ tr("  --common-tbt-dir=DIR          Define the title block templates collection directory\n")
 #endif
 #ifdef QET_ALLOW_OVERRIDE_CD_OPTION
-		+ tr("  --config-dir=DIR              Definir le dossier de configuration\n")
+		+ tr("  --config-dir=DIR              Define configuration directory\n")
 #endif
 #ifdef QET_ALLOW_OVERRIDE_DD_OPTION
-		+ tr("  --data-dir=DIR                Definir le dossier de data\n")
+		+ tr("  --data-dir=DIR                Define data directory\n")
 #endif
-		+ tr("  --lang-dir=DIR                Definir le dossier contenant les fichiers de langue\n")
+		+ tr("  --lang-dir=DIR                Define the language files directory\n")
 	);
 	std::cout << qPrintable(help) << std::endl;
 }
@@ -2892,4 +4013,25 @@ int QETApp::projectId(const QETProject *project) {
 		}
 	}
 	return(-1);
+}
+
+QString QETApp::m_interface_language;
+
+/**
+	@brief QETApp::userName
+	@return the User name setting (General > Projects), else the login
+	name: written on the revisions this user starts and edits (#2069)
+*/
+QString QETApp::userName()
+{
+	const QString name = QSettings().value(QStringLiteral("general/user_name")).toString().trimmed();
+	return name.isEmpty() ? systemUserName() : name;
+}
+
+QString QETApp::systemUserName()
+{
+	QString name = qEnvironmentVariable("USER");
+	if (name.isEmpty())
+		name = qEnvironmentVariable("USERNAME");
+	return name.trimmed();
 }

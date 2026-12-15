@@ -16,10 +16,11 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "conductortextitem.h"
+#include <shownkinds.h>
 
-#include "../diagram.h"
-#include "../diagramcommands.h"
-#include "../qetgraphicsitem/conductor.h"
+#include <diagram.h>
+#include <diagramcommands.h>
+#include <qetgraphicsitem/conductor.h>
 
 /**
 	Constructeur
@@ -31,6 +32,7 @@ ConductorTextItem::ConductorTextItem(Conductor *parent_conductor) :
 	moved_by_user_(false),
 	rotate_by_user_(false)
 {
+	ShownKinds::tag(this, ShownKinds::WireNumbers);
 	setAcceptHoverEvents(true);
 }
 
@@ -45,7 +47,9 @@ ConductorTextItem::ConductorTextItem(
 	parent_conductor_(parent_conductor),
 	moved_by_user_(false),
 	rotate_by_user_(false)
-{}
+{
+	ShownKinds::tag(this, ShownKinds::WireNumbers);
+}
 
 /**
 	Destructeur
@@ -69,15 +73,33 @@ Conductor *ConductorTextItem::parentConductor() const
 	@param e
 */
 void ConductorTextItem::fromXml(const QDomElement &e) {
-	if (e.hasAttribute("userx")) {
-		setPos(e.attribute("userx").toDouble(),
-			   e.attribute("usery").toDouble());
+		//A non-finite ("nan", "inf") position or rotation is ignored,
+		//as if the text had never been moved or rotated
+	const qreal x = e.attribute("userx").toDouble();
+	const qreal y = e.attribute("usery").toDouble();
+	if (e.hasAttribute("userx") && qIsFinite(x) && qIsFinite(y)) {
+		setPos(x, y);
 		moved_by_user_ = true;
 	}
-	if (e.hasAttribute("rotation")) {
-		setRotation(e.attribute("rotation").toDouble());
+	const qreal rotation = e.attribute("rotation").toDouble();
+	if (e.hasAttribute("rotation") && qIsFinite(rotation)) {
+		setRotation(rotation);
 		rotate_by_user_ = true;
 	}
+}
+
+/**
+	@brief ConductorTextItem::itemChange
+	The wire's layout holds the text's position and rotation once the user
+	has set them.
+*/
+QVariant ConductorTextItem::itemChange(GraphicsItemChange change, const QVariant &value)
+{
+	const QVariant result = DiagramTextItem::itemChange(change, value);
+	if ((change == QGraphicsItem::ItemPositionHasChanged
+		 || change == QGraphicsItem::ItemRotationHasChanged) && parent_conductor_)
+		parent_conductor_->storeLayout();
+	return result;
 }
 
 /**
@@ -110,7 +132,8 @@ void ConductorTextItem::forceMovedByUser(bool moved_by_user) {
 	if (!moved_by_user && parent_conductor_) {
 		parent_conductor_ -> calculateTextItemPosition();
 	}
-	
+	if (parent_conductor_) parent_conductor_ -> storeLayout();
+
 }
 
 /**
@@ -126,6 +149,7 @@ void ConductorTextItem::forceRotateByUser(bool rotate_by_user) {
 	if (!rotate_by_user && parent_conductor_) {
 		parent_conductor_ -> calculateTextItemPosition();
 	}
+	if (parent_conductor_) parent_conductor_ -> storeLayout();
 }
 
 /**
@@ -185,7 +209,7 @@ void ConductorTextItem::mouseMoveEvent(QGraphicsSceneMouseEvent *event) {
 
 		if (parent_conductor_) {
 			if (parent_conductor_->nearShape().contains(intended_pos)) {
-				event->modifiers() == Qt::ControlModifier ? setPos(intended_pos) : setPos(Diagram::snapToGrid(intended_pos));
+				event->modifiers() == Qt::ControlModifier ? setPos(intended_pos) : setPos(Diagram::snapToTextGrid(intended_pos, this));
 				parent_conductor_ -> setHighlighted(Conductor::Normal);
 			} else {
 				parent_conductor_ -> setHighlighted(Conductor::Alert);
@@ -213,6 +237,7 @@ void ConductorTextItem::mouseReleaseEvent(QGraphicsSceneMouseEvent *e) {
 				undo_object -> addTextMovement(this, before_mov_pos_, pos(), moved_by_user_);
 
 				moved_by_user_ = true;
+				if (parent_conductor_) parent_conductor_ -> storeLayout();
 				
 				diagram_ptr -> undoStack().push(undo_object);
 			}

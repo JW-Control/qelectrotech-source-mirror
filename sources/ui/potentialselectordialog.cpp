@@ -18,14 +18,15 @@
 
 #include "potentialselectordialog.h"
 
-#include "../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../autoNum/assignvariables.h"
-#include "../diagram.h"
-#include "../qetgraphicsitem/conductor.h"
-#include "../qetgraphicsitem/element.h"
-#include "../qetgraphicsitem/reportelement.h"
-#include "../qetgraphicsitem/terminal.h"
-#include "../ui_potentialselectordialog.h"
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <qet.h>
+#include <autoNum/assignvariables.h>
+#include <diagram.h>
+#include <qetgraphicsitem/conductor.h>
+#include <qetgraphicsitem/element.h>
+#include <qetgraphicsitem/reportelement.h>
+#include <qetgraphicsitem/terminal.h>
+#include <ui_potentialselectordialog.h>
 #include "formulaassistantdialog.h"
 
 #include <QHash>
@@ -95,13 +96,17 @@ class NewConductorPotentialSelector : public AbstractPotentialSelector
 			if (!terminal->conductors().isEmpty())
 				conductor_in_potential = terminal->conductors().first();
 
-				//Terminal haven't got a conductor, but if parent element is a folio report or a terminal element, we search a potential
-				//through the report or in another terminal of the terminal element.
-			else if (terminal->parentElement()->linkType() & (Element::Terminale | Element::AllReport))
+				//Terminal haven't got a conductor, but if parent element is a folio report,
+				//a terminal element or a junction, we search a potential through the
+				//report, or in another terminal of that element: a junction passes a
+				//potential through its own terminals, the same as a terminal does (#1500)
+			else if (terminal->parentElement()->linkType()
+					 & (Element::Terminale | Element::Junction | Element::AllReport))
 			{
 				Element *elmt_ = terminal->parentElement();
 
-				if ((elmt_->linkType() & Element::Terminale) && !elmt_->terminals().isEmpty())
+				if ((elmt_->linkType() & (Element::Terminale | Element::Junction))
+					&& !elmt_->terminals().isEmpty())
 				{
 					foreach(Terminal *t, elmt_->terminals())
 					{
@@ -202,8 +207,8 @@ ConductorProperties PotentialSelectorDialog::chosenProperties(QList<ConductorPro
 	QDialog dialog(widget);
 	QVBoxLayout layout(widget);
 	dialog.setLayout(&layout);
-	QLabel label(tr("Veuillez choisir un potentiel électrique de la liste \n"
-					"à utiliser pour le nouveau potentiel"));
+	QLabel label(tr("Please select an electrical potential from the list \n"
+					"to use for the new potential"));
 	layout.addWidget(&label);
 
 	QHash <QRadioButton *, ConductorProperties> H;
@@ -211,15 +216,15 @@ ConductorProperties PotentialSelectorDialog::chosenProperties(QList<ConductorPro
 	{
 		QString text;
 		if(!cp.text.isEmpty())
-			text.append(tr("\nNuméro : %1").arg(cp.text));
+			text.append(tr("\nNumber: %1").arg(cp.text));
 		if(!cp.m_function.isEmpty())
-			text.append(tr("\nFonction : %1").arg(cp.m_function));
+			text.append(tr("\nFunction : %1").arg(cp.m_function));
 		if(!cp.m_tension_protocol.isEmpty())
-			text.append(tr("\nTension/protocole : %1").arg(cp.m_tension_protocol));
+			text.append(tr("\nVoltage / Protocol : %1").arg(cp.m_tension_protocol));
 		if(!cp.m_wire_color.isEmpty())
-			text.append(tr("\nCouleur du conducteur : %1").arg(cp.m_wire_color));
+			text.append(tr("\nConductor color : %1").arg(cp.m_wire_color));
 		if(!cp.m_wire_section.isEmpty())
-			text.append(tr("\nSection du conducteur : %1").arg(cp.m_wire_section));
+			text.append(tr("\nConductor section : %1").arg(cp.m_wire_section));
 
 		QRadioButton *b = new QRadioButton(text, &dialog);
 		layout.addWidget(b);
@@ -270,6 +275,7 @@ PotentialSelectorDialog::PotentialSelectorDialog(Conductor *conductor,
 	m_parent_undo(parent_undo)
 {
 	ui->setupUi(this);
+	QET::trackDialogGeometry(this);
 	m_potential_selector = new NewConductorPotentialSelector(conductor);
 	buildWidget();
 }
@@ -292,6 +298,7 @@ PotentialSelectorDialog::PotentialSelectorDialog(Element *report,
 	m_parent_undo(parent_undo)
 {
 	ui->setupUi(this);
+	QET::trackDialogGeometry(this);
 	m_potential_selector = new LinkReportPotentialSelector(report);
 	buildWidget();
 }
@@ -308,7 +315,7 @@ PotentialSelectorDialog::~PotentialSelectorDialog()
 */
 void PotentialSelectorDialog::buildWidget()
 {
-	QString text1(tr("%n conducteurs composent le potentiel suivant :",
+	QString text1(tr("%n conductors make up the following potential :",
 			 "",
 			 m_potential_selector->m_conductor_number_1));
 
@@ -317,20 +324,20 @@ void PotentialSelectorDialog::buildWidget()
 		cp1 = m_potential_selector->m_properties_list_1.first();;
 
 	if(!cp1.text.isEmpty())
-		text1.append(tr("\nNuméro : %1").arg(cp1.text));
+		text1.append(tr("\nNumber: %1").arg(cp1.text));
 	if(!cp1.m_function.isEmpty())
-		text1.append(tr("\nFonction : %1").arg(cp1.m_function));
+		text1.append(tr("\nFunction : %1").arg(cp1.m_function));
 	if(!cp1.m_tension_protocol.isEmpty())
-		text1.append(tr("\nTension/protocole : %1")
+		text1.append(tr("\nVoltage / Protocol : %1")
 			     .arg(cp1.m_tension_protocol));
 	if(!cp1.m_wire_color.isEmpty())
-		text1.append(tr("\nCouleur du conducteur : %1")
+		text1.append(tr("\nConductor color : %1")
 			     .arg(cp1.m_wire_color));
 	if(!cp1.m_wire_section.isEmpty())
-		text1.append(tr("\nSection du conducteur : %1")
+		text1.append(tr("\nConductor section : %1")
 			     .arg(cp1.m_wire_section));
 
-	QString text2(tr("%n conducteurs composent le potentiel suivant :",
+	QString text2(tr("%n conductors make up the following potential :",
 			 "",
 			 m_potential_selector->m_conductor_number_2));
 	ConductorProperties cp2;
@@ -338,34 +345,30 @@ void PotentialSelectorDialog::buildWidget()
 		cp2 = m_potential_selector->m_properties_list_2.first();
 
 	if(!cp2.text.isEmpty())
-		text2.append(tr("\nNuméro : %1").arg(cp2.text));
+		text2.append(tr("\nNumber: %1").arg(cp2.text));
 	if(!cp2.m_function.isEmpty())
-		text2.append(tr("\nFonction : %1").arg(cp2.m_function));
+		text2.append(tr("\nFunction : %1").arg(cp2.m_function));
 	if(!cp2.m_tension_protocol.isEmpty())
-		text2.append(tr("\nTension/protocole : %1")
+		text2.append(tr("\nVoltage / Protocol : %1")
 			     .arg(cp2.m_tension_protocol));
 	if(!cp2.m_wire_color.isEmpty())
-		text2.append(tr("\nCouleur du conducteur : %1")
+		text2.append(tr("\nConductor color : %1")
 			     .arg(cp2.m_wire_color));
 	if(!cp2.m_wire_section.isEmpty())
-		text2.append(tr("\nSection du conducteur : %1")
+		text2.append(tr("\nConductor section : %1")
 			     .arg(cp2.m_wire_section));
 
 	QRadioButton *rb1 = new QRadioButton(text1, this);
 	QRadioButton *rb2 = new QRadioButton(text2, this);
 
-	QRadioButton *rbk = new QRadioButton(
-				tr("Ajouter au câble: %1")
-				.arg("wouldn't this be nice?"), this);
-	QRadioButton *rbb = new QRadioButton(
-				tr("Ajouter au bus: %1")
-				.arg("wouldn't this be nice?"), this);
-
 #if TODO_LIST
 #pragma message("@TODO Add Kabel and Bus to qet")
-#else
-	rbk->setDisabled(true);
-	rbb->setDisabled(true);
+	QRadioButton *rbk = new QRadioButton(
+				tr("Add to cable: %1")
+				.arg("wouldn't this be nice?"), this);
+	QRadioButton *rbb = new QRadioButton(
+				tr("Add to bus: %1")
+				.arg("wouldn't this be nice?"), this);
 #endif
 	connect(rb1, &QRadioButton::toggled, [this](bool t)
 	{
@@ -412,8 +415,11 @@ void PotentialSelectorDialog::buildWidget()
 		rb2->setChecked(true);
 	}
 
+		//Two choices that do nothing yet are not offered
+#if TODO_LIST
 	ui->verticalLayout->insertWidget(3, rbk);
 	ui->verticalLayout->insertWidget(4, rbb);
+#endif
 }
 
 /**
@@ -430,7 +436,7 @@ void PotentialSelectorDialog::on_buttonBox_accepted()
 		undo = m_parent_undo;
 	else
 		undo = new QUndoCommand(
-				tr("Modifier les propriétés de plusieurs conducteurs",
+				tr("Edit the properties of several conductors",
 				   "undo caption"));
 
 	Diagram * diagram = nullptr;
@@ -483,9 +489,9 @@ void PotentialSelectorDialog::on_buttonBox_accepted()
 						      << "%M"
 						      << "%LM";
 
-					QString text(tr("La formule du nouveau potentiel contient des variables incompatibles avec les reports de folio.\n"
-									"Veuillez saisir une formule compatible pour ce potentiel.\n"
-									"Les variables suivantes sont incompatibles :\n"
+					QString text(tr("The new potential formula contains variables incompatible with sheet references.\n"
+									"Please enter a compatible formula for this potential.\n"
+									"The following variables are incompatible:\n"
 									"%sequf_  %seqtf_  %seqhf_  %id  %F  %M  %LM"));
 					FormulaAssistantDialog fag(this);
 					fag.setForbiddenVariables(forbidden_str);

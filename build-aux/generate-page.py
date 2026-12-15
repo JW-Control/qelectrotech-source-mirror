@@ -2,27 +2,38 @@
 """
 generate-page.py — Generates gh-pages/index.html for QElectroTech nightly builds.
 Called from windows-msi.yml deploy-pages job.
+
 Environment variables required:
   DATE, SHORT, REPO, SHA, RUN_URL, RUN_NUMBER,
   INSTALLER_URL, PORTABLE_URL, MSI_URL (optional)
-Optional (Qt6 experimental track — omitted entirely if empty):
-  INSTALLER_QT6_URL, PORTABLE_QT6_URL, MSI_QT6_URL
+
+Optional:
+  NIGHTLY_TAG    tag of the rolling nightly release (default: "nightly-qt6")
+  APPIMAGE_URL   Linux AppImage (built by linux-appimage.yml); no Linux
+  APPIMAGE_NAME  section on the page when empty
+  DMG_URL        macOS DMG (built by macos-dmg.yml); no macOS section on
+  DMG_NAME       the page when empty
+
+NOTE: Qt6 is the sole Windows track. The frozen Qt5 legacy build and the
+old "nightly" release that held it were removed in Oct. 2026, after that
+release became immutable (see windows-build.yml, publish-nightly-assets).
 """
 import os
 
-date         = os.environ.get("DATE", "")
-short        = os.environ.get("SHORT", "")
-repo         = os.environ.get("REPO", "")
-sha          = os.environ.get("SHA", "")
-run_url      = os.environ.get("RUN_URL", "")
-run_number   = os.environ.get("RUN_NUMBER", "")
+date          = os.environ.get("DATE", "")
+short         = os.environ.get("SHORT", "")
+repo          = os.environ.get("REPO", "")
+sha           = os.environ.get("SHA", "")
+run_url       = os.environ.get("RUN_URL", "")
+run_number    = os.environ.get("RUN_NUMBER", "")
 installer_url = os.environ.get("INSTALLER_URL", "")
 portable_url  = os.environ.get("PORTABLE_URL", "")
 msi_url       = os.environ.get("MSI_URL", "")
-
-installer_qt6_url = os.environ.get("INSTALLER_QT6_URL", "")
-portable_qt6_url  = os.environ.get("PORTABLE_QT6_URL", "")
-msi_qt6_url       = os.environ.get("MSI_QT6_URL", "")
+nightly_tag   = os.environ.get("NIGHTLY_TAG", "") or "nightly-qt6"
+appimage_url  = os.environ.get("APPIMAGE_URL", "")
+appimage_name = os.environ.get("APPIMAGE_NAME", "")
+dmg_url       = os.environ.get("DMG_URL", "")
+dmg_name      = os.environ.get("DMG_NAME", "")
 
 msi_block = ""
 if msi_url:
@@ -32,44 +43,42 @@ if msi_url:
 <span class="btn-text">Windows Installer .msi<small>.msi &mdash; for enterprise / GPO deployment</small></span>
 </a>"""
 
-# Qt6 experimental section — only rendered if at least one Qt6 asset exists.
-qt6_block = ""
-if installer_qt6_url or portable_qt6_url or msi_qt6_url:
-    qt6_msi_btn = ""
-    if msi_qt6_url:
-        qt6_msi_btn = f"""
-<a class="btn btn-msi" href="{msi_qt6_url}">
-<span class="btn-icon">&#11015;</span>
-<span class="btn-text">Windows Installer .msi (Qt6)<small>.msi &mdash; experimental, for enterprise / GPO deployment</small></span>
-</a>"""
-    qt6_installer_btn = ""
-    if installer_qt6_url:
-        qt6_installer_btn = f"""
-<a class="btn btn-primary" href="{installer_qt6_url}">
-<span class="btn-icon">&#11015;</span>
-<span class="btn-text">Windows Installer (Qt6)<small>.exe &mdash; experimental, includes all dependencies</small></span>
-</a>"""
-    qt6_portable_btn = ""
-    if portable_qt6_url:
-        qt6_portable_btn = f"""
-<a class="btn btn-secondary" href="{portable_qt6_url}">
-<span class="btn-icon">&#128230;</span>
-<span class="btn-text">Windows Portable (Qt6)<small>.zip &mdash; experimental, no installation required</small></span>
-</a>"""
-
-    qt6_block = f"""
+# The AppImage is built in parallel with the MSI and may be missing (first
+# run, build failure): the Linux section is only shown when it exists. Its
+# file name is shown because, after a failed AppImage build, the previous
+# AppImage stays on the release and may be older than the Windows builds.
+linux_block = ""
+if appimage_url:
+    linux_block = f"""
 <div class="card">
-<h2>&#129514; Windows &mdash; x86_64 &mdash; Qt6 track</h2>
-<div class="warning">
-&#9888;&#65039; <strong>Experimental.</strong> These Qt6-based installer, portable and MSI
-builds are new and not as thoroughly tested as the Qt5 track above. Expect rough
-edges; please report issues and mention &quot;Qt6&quot; explicitly.
-</div>
+<h2>&#128039; Linux &mdash; x86_64</h2>
 <div class="downloads">
-{qt6_installer_btn}
-{qt6_msi_btn}
-{qt6_portable_btn}
+<a class="btn btn-appimage" href="{appimage_url}">
+<span class="btn-icon">&#11015;</span>
+<span class="btn-text">Linux AppImage<small>{appimage_name} &mdash; make it executable and run it, no installation required</small></span>
+</a>
 </div>
+<p class="note">Needs glibc 2.39 or newer: Ubuntu 24.04+, Debian 13+, Fedora 40+, Arch, openSUSE Tumbleweed.
+<code>chmod +x QElectroTech_*.AppImage</code></p>
+</div>"""
+
+# Same for the macOS DMG. It is not signed with a Developer ID (no
+# certificate in the CI): macOS blocks it at first launch, so the page
+# says how to allow it.
+macos_block = ""
+if dmg_url:
+    macos_block = f"""
+<div class="card">
+<h2>&#128187; macOS &mdash; Apple Silicon and Intel</h2>
+<div class="downloads">
+<a class="btn btn-dmg" href="{dmg_url}">
+<span class="btn-icon">&#11015;</span>
+<span class="btn-text">macOS disk image<small>{dmg_name} &mdash; universal (arm64 + x86_64), macOS 14 or newer</small></span>
+</a>
+</div>
+<p class="note">This nightly DMG is not signed with an Apple Developer ID: macOS blocks it at first launch.
+After copying QElectroTech to Applications, allow it in System Settings &gt; Privacy &amp; Security &gt; &quot;Open Anyway&quot;, or run:
+<code>xattr -dr com.apple.quarantine /Applications/qelectrotech.app</code></p>
 </div>"""
 
 html = f"""<!DOCTYPE html>
@@ -98,6 +107,10 @@ main{{max-width:680px;margin:40px auto;padding:0 20px 60px}}
 .btn:hover{{transform:translateY(-1px);box-shadow:0 4px 12px rgba(0,0,0,.15)}}
 .btn-primary{{background:#2b6cb0;color:white}}
 .btn-msi{{background:#6b46c1;color:white}}
+.btn-appimage{{background:#2f855a;color:white}}
+.btn-dmg{{background:#4a5568;color:white}}
+.note{{font-size:.8em;color:#718096;line-height:1.6;margin-top:14px}}
+.note code{{background:#edf2f7;border-radius:4px;padding:1px 6px}}
 .btn-secondary{{background:#edf2f7;color:#2d3748}}
 .btn-icon{{font-size:1.3em}}
 .btn-text small{{display:block;font-weight:400;font-size:.8em;opacity:.75;margin-top:1px}}
@@ -108,7 +121,7 @@ footer a{{color:#718096;text-decoration:none}}
 <body>
 <header>
 <h1>&#9889; QElectroTech</h1>
-<p>Nightly Windows Builds</p>
+<p>Nightly Builds</p>
 </header>
 <main>
 <div class="card">
@@ -126,7 +139,7 @@ For production use, download a <a href="https://github.com/{repo}/releases">stab
 </div>
 </div>
 <div class="card">
-<h2>&#127993; Windows &mdash; x86_64 &mdash; Qt5 track</h2>
+<h2>&#127993; Windows &mdash; x86_64</h2>
 <div class="downloads">
 <a class="btn btn-primary" href="{installer_url}">
 <span class="btn-icon">&#11015;</span>
@@ -137,13 +150,14 @@ For production use, download a <a href="https://github.com/{repo}/releases">stab
 <span class="btn-icon">&#128230;</span>
 <span class="btn-text">Windows Portable<small>.zip &mdash; no installation required, extract and run &quot;Lancer QET.bat&quot;</small></span>
 </a>
-<a class="btn btn-secondary" href="https://github.com/{repo}/releases/tag/nightly">
+<a class="btn btn-secondary" href="https://github.com/{repo}/releases/tag/{nightly_tag}">
 <span class="btn-icon">&#128230;</span>
 <span class="btn-text">All nightly files on GitHub<small>Release page with checksums</small></span>
 </a>
 </div>
 </div>
-{qt6_block}
+{linux_block}
+{macos_block}
 </main>
 <footer>
 Auto-generated by GitHub Actions &nbsp;&middot;&nbsp;

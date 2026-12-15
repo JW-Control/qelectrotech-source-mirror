@@ -16,11 +16,15 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "exportdialog.h"
+#include "qetdiagrameditor.h"
+#include "shownkinds.h"
 
 #include "conductorsegment.h"
 #include "createdxf.h"
+#include "dxfexport.h"
 #include "exportpropertieswidget.h"
 #include "factory/elementpicturefactory.h"
+#include "qet.h"
 #include "qetgraphicsitem/ViewItem/qetgraphicstableitem.h"
 #include "dxfpaintdevice.h"
 #include "qetgraphicsitem/conductor.h"
@@ -35,6 +39,7 @@
 #include "qetgraphicsitem/terminal.h"
 #include "qeticons.h"
 #include "qetmessagebox.h"
+#include "print/printdrawing.h"
 
 #include <QGraphicsSimpleTextItem>
 #include <QSvgGenerator>
@@ -67,7 +72,7 @@ ExportDialog::ExportDialog(
 	// la taille minimale du dialogue est fixee
 	setMinimumSize(800, 590);
 	resize(minimumSize());
-	setWindowTitle(tr("Exporter les folios du projet", "window title"));
+	setWindowTitle(tr("Export the project sheets", "window title"));
 
 	// options d'export, dans le widget epw
 	epw = new ExportPropertiesWidget(default_export_properties);
@@ -77,16 +82,16 @@ ExportDialog::ExportDialog(
 	buttons -> setOrientation(Qt::Horizontal);
 	buttons -> setStandardButtons(QDialogButtonBox::Cancel|QDialogButtonBox::Save);
 	QPushButton *export_button = buttons -> button(QDialogButtonBox::Save);
-	export_button -> setText(tr("Exporter"));
+	export_button -> setText(tr("Export"));
 	
 	// disposition des elements
 
 	QHBoxLayout *hLayout = new QHBoxLayout();
-	hLayout -> addWidget(new QLabel(tr("Choisissez les folios que vous désirez exporter ainsi que leurs dimensions :")));
+	hLayout -> addWidget(new QLabel(tr("Choose the sheets you wish to export and specify their size :")));
 	selectAll   = new QPushButton();
 	deSelectAll = new QPushButton();
-	selectAll   -> setText(tr("Tout cocher"));
-	deSelectAll -> setText(tr("Tout décocher"));
+	selectAll   -> setText(tr("Check all"));
+	deSelectAll -> setText(tr("Uncheck all"));
 	hLayout -> addWidget(selectAll);
 	hLayout -> addWidget(deSelectAll);
 	connect(selectAll, &QPushButton::clicked, this, &ExportDialog::slot_selectAllClicked);
@@ -107,6 +112,8 @@ ExportDialog::ExportDialog(
 	
 	// ajustement des extensions des fichiers
 	slot_changeFilesExtension(true);
+
+	QET::trackDialogGeometry(this);
 }
 
 /**
@@ -152,8 +159,8 @@ QWidget *ExportDialog::initDiagramsListPart()
 	diagrams_list_layout_ = new QGridLayout();
 	
 	int line_count = 0;
-	diagrams_list_layout_ -> addWidget(new QLabel(tr("Titre du folio")),        line_count, 1, Qt::AlignHCenter | Qt::AlignVCenter);
-	diagrams_list_layout_ -> addWidget(new QLabel(tr("Nom de fichier")),   line_count, 2, Qt::AlignHCenter | Qt::AlignVCenter);
+	diagrams_list_layout_ -> addWidget(new QLabel(tr("Sheet title")),        line_count, 1, Qt::AlignHCenter | Qt::AlignVCenter);
+	diagrams_list_layout_ -> addWidget(new QLabel(tr("Filename")),   line_count, 2, Qt::AlignHCenter | Qt::AlignVCenter);
 	diagrams_list_layout_ -> addWidget(new QLabel(tr("Dimensions")),       line_count, 3, Qt::AlignHCenter | Qt::AlignVCenter);
 	
 	// remplit la liste
@@ -412,17 +419,20 @@ void ExportDialog::generateSvg(
 	
 	// genere une QPicture a partir du schema
 	QPicture picture;
+	diagram -> setSmallPictures(epw -> exportProperties().svg_small_pictures);
 	diagram -> toPaintDevice(
 		picture,
 		width,
 		height,
 		keep_aspect_ratio ? Qt::KeepAspectRatio : Qt::IgnoreAspectRatio
 	);
+	diagram -> setSmallPictures(false);
 	
 	// "joue" la QPicture sur un QSvgGenerator
 	QSvgGenerator svg_engine;
 	svg_engine.setSize(QSize(width, height));
-	svg_engine.setViewBox(QRect(0, 0, width*0.75, height*0.75));
+	svg_engine.setViewBox(QetPrint::svgViewBox(QSize(width, height),
+						   svg_engine.resolution()));
 	svg_engine.setOutputDevice(&io_device);
 	QPainter svg_painter(&svg_engine);
 	picture.play(&svg_painter);
@@ -430,346 +440,6 @@ void ExportDialog::generateSvg(
 	saveReloadDiagramParameters(diagram, false);
 }
 
-/**
-	Exporte le schema en DXF
-	@param diagram Schema a exporter en DXF
-	@param width  Largeur de l'export DXF
-	@param height Hauteur de l'export DXF
-	@param file_path
-*/
-void ExportDialog::generateDxf(
-		Diagram *diagram,
-					int width,
-					int height,
-		QString &file_path)
-{
-	saveReloadDiagramParameters(diagram, true);
-
-	width  -= 2*Diagram::margin;
-	height -= 2*Diagram::margin;
-
-	Createdxf::xScale = Createdxf::sheetWidth  / double(width);
-	Createdxf::yScale = Createdxf::sheetHeight / double(height);
-
-	Createdxf::dxfBegin(file_path);
-
-	//Add project elements (lines, rectangles, circles, texts) to dxf file
-	if (epw -> exportProperties().draw_border) {
-		QRectF rect(Diagram::margin,Diagram::margin,width,height);
-		Createdxf::drawRectangle(file_path,rect,0);
-	}
-	diagram -> border_and_titleblock.drawDxf(file_path, 0);
-
-	// Build the lists of elements.
-	QList<Element *> list_elements;
-	QList<Conductor *> list_conductors;
-	QList<DiagramTextItem *> list_texts;
-	QList<DiagramImageItem *> list_images;
-		//Slave cross-reference labels. They hang off a DynamicElementTextItem
-		//as plain QGraphicsTextItem children, so neither cast below picks them
-		//up and they were missing from the DXF entirely.
-	QList<QGraphicsTextItem *> list_xref_texts;
-		//Master-side cross-reference item (the table/cross drawn next to a
-		//report/master element). It paints itself with hand-written
-		//QPainter code across three modes (drawAsCross/drawAsContacts/
-		//drawAsPlcTable), so instead of hand-porting each one it's replayed
-		//through DxfPaintEngine, which reuses paint() unmodified.
-	QList<CrossRefItem *> list_master_xrefs;
-	QList<QLineF *> list_lines;
-	QList<QRectF *> list_rectangles;
-	//QList<QRectF *> list_ellipses;
-	QList <QetShapeItem *> list_shapes;
-	QList <QetGraphicsTableItem *> list_tables;
-//	QList <Terminal *> list_terminals;
-
-	// Determine les elements a "XMLiser"
-	foreach(QGraphicsItem *qgi, diagram -> items()) {
-		if (Element *elmt = qgraphicsitem_cast<Element *>(qgi)) {
-			list_elements << elmt;
-		} else if (Conductor *f = qgraphicsitem_cast<Conductor *>(qgi)) {
-			list_conductors << f;
-		} else if (IndependentTextItem *iti = qgraphicsitem_cast<IndependentTextItem *>(qgi)) {
-			list_texts << iti;
-		} else if (DiagramImageItem *dii = qgraphicsitem_cast<DiagramImageItem *>(qgi)) {
-			list_images << dii;
-		} else if (QetShapeItem *dii = qgraphicsitem_cast<QetShapeItem *>(qgi)) {
-			list_shapes << dii;
-		} else if (DynamicElementTextItem *deti = qgraphicsitem_cast<DynamicElementTextItem *>(qgi)) {
-			list_texts << deti;
-			if (QGraphicsTextItem *xref = deti->slaveXrefItem()) {
-				list_xref_texts << xref;
-			}
-		} else if (QetGraphicsTableItem *gti = qgraphicsitem_cast<QetGraphicsTableItem *>(qgi)) {
-			list_tables << gti;
-		} else if (CrossRefItem *xref = qgraphicsitem_cast<CrossRefItem *>(qgi)) {
-			list_master_xrefs << xref;
-		}
-	}
-
-	// Draw shapes
-	foreach (QetShapeItem *qsi, list_shapes) qsi->toDXF(file_path, qsi->pen());
-
-	// Draw tables
-	foreach (QetGraphicsTableItem *gti, list_tables) {
-		gti->toDXF(file_path);
-	}
-
-	//Draw elements
-	foreach(Element *elmt, list_elements)
-	{
-		double rotation_angle = elmt -> orientation() * 90;
-
-		qreal elem_pos_x = elmt -> pos().x();
-		qreal elem_pos_y = elmt -> pos().y();// - (diagram -> margin / 2);
-
-		ElementPictureFactory::primitives primitives = ElementPictureFactory::instance()->getPrimitives(elmt->location());
-
-		for(QGraphicsSimpleTextItem *text : primitives.m_texts)
-		{
-			qreal fontSize = text->font().pointSizeF();
-			if (fontSize < 0)
-				fontSize = text->font().pixelSize();
-
-			qreal x = elem_pos_x + text->pos().x();
-			qreal y = elem_pos_y + text->pos().y();
-
-			qreal angle = text -> rotation() + rotation_angle;
-			qreal angler = angle * M_PI/180;
-			int xdir = -sin(angler);
-			int ydir = -cos(angler);
-
-			QPointF transformed_point = rotation_transformed(x, y, elem_pos_x, elem_pos_y, -rotation_angle);
-			x = transformed_point.x() - ydir * fontSize * 0.5;
-			y = transformed_point.y() - xdir * fontSize * 0.5;
-			QStringList lines = text->text().split('\n');
-			qreal offset = fontSize * 1.6;
-			for (QString line : lines)
-			{
-				if (line.size() > 0 && line != "_" ) {
-					Createdxf::drawText(file_path, line, QPointF(x, y), fontSize, 360 - angle, 0, 0.72);
-				}
-				x += offset * xdir;
-				y -= offset * ydir;
-			}
-		}
-
-		for (QLineF line : primitives.m_lines)
-		{
-			QTransform t = QTransform().translate(elem_pos_x,elem_pos_y).rotate(rotation_angle);
-			QLineF l = t.map(line);
-			Createdxf::drawLine(file_path, l, 0);
-		}
-
-		for (QRectF rect : primitives.m_rectangles)
-		{
-			QTransform t = QTransform().translate(elem_pos_x,elem_pos_y).rotate(rotation_angle);
-			QRectF r = t.mapRect(rect);
-			Createdxf::drawRectangle(file_path,r,0);
-		}
-
-		for (QRectF circle_rect : primitives.m_circles)
-		{
-			QTransform t = QTransform().translate(elem_pos_x,elem_pos_y).rotate(rotation_angle);
-			QPointF c = t.map(QPointF(circle_rect.center().x(),circle_rect.center().y()));
-			Createdxf::drawCircle(file_path,c,circle_rect.width()/2,0);
-		}
-
-		for (QVector<QPointF> polygon : primitives.m_polygons)
-		{
-			if (polygon.size() == 0)
-				continue;
-			QTransform t = QTransform().translate(elem_pos_x,elem_pos_y).rotate(rotation_angle);
-			QPolygonF poly = t.map(polygon);
-			if(poly.isClosed())
-				Createdxf::drawPolygon(file_path,poly,0);
-			else
-				Createdxf::drawPolyline(file_path,poly,0);
-		}
-
-		// Draw arcs and ellipses
-		for (QVector<qreal> arc : primitives.m_arcs)
-		{
-			if (arc.size() == 0)
-				continue;
-			qreal x = (elem_pos_x + arc.at(0));
-			qreal y = (elem_pos_y + arc.at(1));
-			qreal w = arc.at(2);
-			qreal h = arc.at(3);
-			qreal startAngle = arc.at(4);
-			qreal spanAngle = arc .at(5);
-			QRectF r(x,y,w,h);
-			QPointF hotspot(elem_pos_x,elem_pos_y);
-			Createdxf::drawArcEllipse(file_path, r, startAngle, spanAngle, hotspot, rotation_angle, 0);
-		}
-		if (epw -> exportProperties().draw_terminals) {
-			// Draw terminals
-			QList<Terminal *> list_terminals = elmt->terminals();
-			QColor col("red");
-			QTransform t = QTransform().translate(elem_pos_x,elem_pos_y).rotate(rotation_angle);
-			foreach(Terminal *tp, list_terminals) {
-				QPointF c = t.map(QPointF(tp->dock_elmt_.x(),tp->dock_elmt_.y()));
-				Createdxf::drawCircle(file_path,c,3.0,Createdxf::dxfColor(col));
-			}
-		}
-	}
-
-	//Draw conductors
-	foreach(Conductor *cond, list_conductors) {
-		QPolygonF poly;
-		bool firstseg = true;
-		foreach(ConductorSegment *segment, cond -> segmentsList()) {
-			//Createdxf::drawLine(file_path,QLineF(cond->pos()+segment->firstPoint(),cond->pos()+segment->secondPoint()),0);
-			if(firstseg){
-				poly << cond->pos()+segment->firstPoint();
-				firstseg = false;
-			}
-			poly << cond->pos()+segment->secondPoint();
-		}
-		Createdxf::drawPolyline(file_path,poly,0);
-		//Draw conductor text item
-		ConductorTextItem *textItem = cond -> textItem();
-
-		if (textItem) {
-			qreal fontSize = textItem -> font().pointSizeF();
-			if (fontSize < 0)
-				fontSize = textItem -> font().pixelSize();
-			qreal angle = textItem -> rotation();
-			qreal angler = angle * M_PI/180;
-			int xdir = -sin(angler);
-			int ydir = -cos(angler);
-
-			qreal x = (cond->pos().x() + textItem -> pos().x())
-					+ xdir * fontSize * 1.8
-					- ydir * fontSize;
-			qreal y = (cond->pos().y() + textItem -> pos().y())
-					- ydir * fontSize * 1.8
-					- xdir * fontSize * 0.9;
-			QStringList lines = textItem->toPlainText().split('\n');
-			qreal offset = fontSize * 1.6;
-			foreach (QString line, lines) {
-				if (line.size() > 0 && line != "_" )
-					Createdxf::drawText(file_path, line, QPointF(x, y), fontSize, 360-angle, 0, 0.72 );
-				x += offset * xdir;
-				y -= offset * ydir;
-			}
-		}
-
-		// Draw the junctions
-		QList<QPointF> junctions_list = cond->junctions();
-		if (!junctions_list.isEmpty()) {
-			foreach(QPointF point, junctions_list) {
-				Createdxf::drawEllipse(file_path,QRectF(cond->pos().x() + point.x() - 1.5, cond->pos().y() + point.y() - 1.5, 3.0, 3.0),0);
-			}
-		}
-	}
-
-	//Draw text items
-	foreach(DiagramTextItem *dti, list_texts) {
-		qreal fontSize = dti -> font().pointSizeF();
-		if (fontSize < 0)
-			fontSize = dti -> font().pixelSize();
-
-		qreal angle = dti -> rotation();
-
-		QGraphicsItem *parent = dti->parentItem();
-		while (parent) {
-			angle += parent->rotation();
-			parent = parent->parentItem();
-		}
-
-		qreal angler = angle * M_PI/180;
-		int xdir = -sin(angler);
-		int ydir = -cos(angler);
-		qreal x = (dti->scenePos().x())
-				+ xdir * fontSize * 1.8
-				- ydir * fontSize;
-		qreal y = dti->scenePos().y()
-				- ydir * fontSize * 1.8
-				- xdir * fontSize * 0.9;
-		QStringList lines = dti -> toPlainText().split('\n');
-		qreal offset = fontSize * 1.6;
-		foreach (QString line, lines) {
-			if (line.size() > 0 && line != "_" )
-				Createdxf::drawText(file_path, line, QPointF(x, y), fontSize, 360-angle, Createdxf::dxfColor(dti->color()), 0.72 );
-			x += offset * xdir;
-			y -= offset * ydir;
-		}
-	}
-
-	//Draw the slave cross-reference labels
-	for (QGraphicsTextItem *xref : std::as_const(list_xref_texts))
-	{
-		qreal fontSize = xref->font().pointSizeF();
-		if (fontSize < 0)
-			fontSize = xref->font().pixelSize();
-
-		qreal angle = xref->rotation();
-		QGraphicsItem *parent = xref->parentItem();
-		while (parent) {
-			angle += parent->rotation();
-			parent = parent->parentItem();
-		}
-
-		qreal angler = angle * M_PI/180;
-		int xdir = -sin(angler);
-		int ydir = -cos(angler);
-		qreal x = xref->scenePos().x()
-				+ xdir * fontSize * 1.8
-				- ydir * fontSize;
-		qreal y = xref->scenePos().y()
-				- ydir * fontSize * 1.8
-				- xdir * fontSize * 0.9;
-
-		const QStringList lines = xref->toPlainText().split('\n');
-		const qreal offset = fontSize * 1.6;
-		for (const QString &line : lines) {
-			if (line.size() > 0 && line != QLatin1String("_")) {
-				Createdxf::drawText(file_path, line, QPointF(x, y), fontSize,
-									360-angle, Createdxf::dxfColor(xref->defaultTextColor()), 0.72);
-			}
-			x += offset * xdir;
-			y -= offset * ydir;
-		}
-	}
-
-	//Draw the master-side cross-reference items (table/cross), replaying
-	//their existing paint() unmodified through DxfPaintEngine instead of
-	//hand-porting drawAsCross()/drawAsContacts()/drawAsPlcTable().
-	for (CrossRefItem *xref : std::as_const(list_master_xrefs))
-	{
-		DxfPaintDevice dxf_device(file_path);
-		QPainter painter(&dxf_device);
-		painter.setWorldTransform(xref->sceneTransform());
-		xref->paintForExport(&painter);
-		painter.end();
-	}
-
-	Createdxf::dxfEnd(file_path);
-
-	saveReloadDiagramParameters(diagram, false);
-}
-
-QPointF ExportDialog::rotation_transformed(qreal px,
-					   qreal py,
-					   qreal origin_x,
-					   qreal origin_y,
-					   qreal angle) {
-
-	angle *= -3.14159265 / 180;
-
-	float s = sin(angle);
-	float c = cos(angle);
-
-	// Vector to rotate:
-	qreal Vx = px - origin_x;
-	qreal Vy = py - origin_y;
-
-	// rotate vector
-	float xnew = Vx * c - Vy * s;
-	float ynew = Vx * s + Vy * c;
-
-	return QPointF(xnew + origin_x, ynew + origin_y);
-}
 
 /**
 	Slot effectuant les exports apres la validation du dialogue.
@@ -795,10 +465,10 @@ void ExportDialog::slot_export()
 	if (filenames.count() != diagrams_to_export.count()) {
 		QET::QetMessageBox::warning(
 			this,
-			tr("Noms des fichiers cibles", "message box title"),
+			tr("Target files names", "message box title"),
 			tr(
-				"Vous devez entrer un nom de fichier non vide et unique pour chaque "
-				"folio à exporter.",
+				"You must enter a non-empty, unique filename for each sheet to "
+				"export.",
 				"message box content"
 			)
 		);
@@ -811,13 +481,61 @@ void ExportDialog::slot_export()
 	if (!target_dir_path.exists()) {
 		QET::QetMessageBox::warning(
 			this,
-			tr("Dossier non spécifié", "message box title"),
-			tr("Vous devez spécifier le chemin du dossier dans lequel seront enregistrés les fichiers images.", "message box content"),
+			tr("Directory missing", "message box title"),
+			tr("You must specify the path of the directory in which the images files will be saved.", "message box content"),
 			QMessageBox::Ok
 		);
 		return;
 	}
 	
+	// Warn once, up front, rather than per-diagram: this DXF dialect
+	// (AC1006, AutoCAD R10) has no raster image representation at all
+	// (IMAGE/IMAGEDEF wasn't introduced until R2000, over a decade
+	// later, and even there the picture is never embedded, only
+	// referenced by external file path) -- so any image ends up as a
+	// placeholder rectangle outline instead (see DxfPaintEngine::
+	// drawPixmap()), with its position/size/rotation/skew preserved but
+	// not its actual content.
+	if (epw -> exportProperties().format.compare(QLatin1String("dxf"), Qt::CaseInsensitive) == 0)
+	{
+		bool any_images = false;
+		for (ExportDiagramLine *diagram_line : std::as_const(diagrams_to_export))
+		{
+			for (QGraphicsItem *item : diagram_line->diagram->items())
+			{
+					//A picture hidden by View > Show is not exported
+				if (qgraphicsitem_cast<DiagramImageItem *>(item)
+						&& !ShownKinds::isHidden(item)) {
+					any_images = true;
+					break;
+				}
+			}
+			if (any_images) break;
+		}
+
+		if (any_images)
+		{
+			QET::QetMessageBox::warning(
+				this,
+				tr("Images not included in the DXF export", "message box title"),
+				tr("The DXF format used here (AC1006) cannot embed images. Images will only be "
+				   "represented by an outline rectangle (position, size, rotation and skew are "
+				   "preserved), without the image content.",
+				   "message box content")
+			);
+		}
+	}
+	
+		//What lies outside the sheet of the folios chosen here; nothing
+		//is cut off when the whole of their contents is exported
+	if (epw -> exportProperties().exported_area == QET::BorderArea) {
+		QList<Diagram *> folios;
+		for (ExportDiagramLine *diagram_line : std::as_const(diagrams_to_export))
+			folios << diagram_line->diagram;
+		if (!QETDiagramEditor::confirmOutsideSheet(this, folios))
+			return;
+	}
+
 	// exporte chaque schema a exporter
 	foreach(ExportDiagramLine *diagram_line, diagrams_to_export) {
 		exportDiagram(diagram_line);
@@ -853,11 +571,11 @@ void ExportDialog::exportDiagram(ExportDiagramLine *diagram_line) {
 	if (file_infos.exists() && !file_infos.isWritable()) {
 		QET::QetMessageBox::critical(
 			this,
-			tr("Impossible d'écrire dans ce fichier", "message box title"),
+			tr("Can not write to this file", "message box title"),
 			QString(
 				tr(
-					"Il semblerait que vous n'ayez pas les permissions "
-					"nécessaires pour écrire dans le fichier %1.",
+					"It appears you do not have the required "
+					"permissions to write the file %1.",
 					"message box content"
 				)
 			).arg(diagram_path),
@@ -879,11 +597,12 @@ void ExportDialog::exportDiagram(ExportDiagramLine *diagram_line) {
 			target_file
 		);
 	} else if (format_acronym == "DXF") {
-		generateDxf(
+		DxfExport::write(
 			diagram_line -> diagram,
 			diagram_line -> width  -> value(),
 			diagram_line -> height -> value(),
-			diagram_path
+			diagram_path,
+			export_properties
 		);
 	} else {
 		QImage image = generateImage(
@@ -987,7 +706,7 @@ void ExportDialog::slot_previewDiagram(int diagram_id) {
 	
 	// initialise un dialogue
 	QDialog preview_dialog;
-	preview_dialog.setWindowTitle(tr("Aperçu"));
+	preview_dialog.setWindowTitle(tr("Preview"));
 	preview_dialog.setWindowState(preview_dialog.windowState() | Qt::WindowMaximized);
 	
 	QGraphicsScene *preview_scene = new QGraphicsScene();
@@ -1078,9 +797,9 @@ ExportDialog::ExportDiagramLine::ExportDiagramLine(Diagram *dia, QSize diagram_s
 	QString diagram_title = diagram -> title();
 	QString diagram_index = QString::number(diagram -> folioIndex()+1);
 	//QString diagram_folio_label = diagram -> border_and_titleblock.finalfolio();
-	if (diagram_title.isEmpty()) diagram_title = QObject::tr("Folio sans titre");
+	if (diagram_title.isEmpty()) diagram_title = QObject::tr("Untitled sheet");
 	QString diagram_filename = diagram -> title();
-	if (diagram_filename.isEmpty()) diagram_filename = QObject::tr("schema");
+	if (diagram_filename.isEmpty()) diagram_filename = QObject::tr("diagram");
 	diagram_filename = QET::stringToFileName(diagram_index % "_" % diagram_filename);
 	
 	title_label = new QLabel(diagram_title);
@@ -1105,19 +824,19 @@ ExportDialog::ExportDiagramLine::ExportDiagramLine(Diagram *dia, QSize diagram_s
 	keep_ratio -> setCheckable(true);
 	keep_ratio -> setChecked(true);
 	keep_ratio -> setIcon(QET::Icons::ObjectLocked);
-	keep_ratio -> setToolTip(QObject::tr("Conserver les proportions"));
+	keep_ratio -> setToolTip(QObject::tr("Keep aspect ratio"));
 	
 	reset_size = new QPushButton();
 	reset_size -> setIcon(QET::Icons::Start);
-	reset_size -> setToolTip(QObject::tr("Réinitialiser les dimensions"));
+	reset_size -> setToolTip(QObject::tr("Reset size"));
 	
 	preview = new QPushButton();
 	preview -> setIcon(QET::Icons::ZoomOriginal);
-	preview -> setToolTip(QObject::tr("Aperçu"));
+	preview -> setToolTip(QObject::tr("Preview"));
 	
 	clipboard = new QPushButton();
 	clipboard -> setIcon(QET::Icons::IC_CopyFile);
-	clipboard -> setToolTip(QObject::tr("Exporter vers le presse-papier"));
+	clipboard -> setToolTip(QObject::tr("Export to clipboard"));
 }
 
 /**

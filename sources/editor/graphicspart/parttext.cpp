@@ -17,13 +17,13 @@
 */
 #include "parttext.h"
 
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
 #include <QApplication>
-#include "../../qetapp.h"
-#include "../elementprimitivedecorator.h"
-#include "../elementscene.h"
-#include "../ui/texteditor.h"
-#include "../../utils/qetutils.h"
+#include <qetapp.h>
+#include <editor/elementprimitivedecorator.h>
+#include <editor/elementscene.h>
+#include <editor/ui/texteditor.h>
+#include <utils/qetutils.h>
 
 /**
 	Constructeur
@@ -57,7 +57,17 @@ PartText::PartText(QETElementEditor *editor, QGraphicsItem *parent) :
 	connect(document(),
 		&QTextDocument::contentsChanged,
 		this,
-		[this]() { adjustItemPosition(); });
+		[this]() {
+			adjustItemPosition();
+			// During inline edition, keep the aligned point in place after
+			// every keystroke instead of only when the edition ends (#1252).
+			// setPlainText() and setFont() re-anchor on their own.
+			if (!previous_text.isNull()) {
+				applyLineAlignment();
+				finishAlignment();
+				prepareAlignment();
+			}
+		});
 }
 
 /// Destructeur
@@ -75,23 +85,23 @@ void PartText::setRotation(qreal angle) {
 	setPos(QTransform().rotate(diffAngle).map(pos()));
 }
 
-void PartText::mirror() {
+void PartText::mirror(qreal axis_x) {
 	// at first: rotate the text:
 	QGraphicsObject::setRotation(QET::correctAngle((360-rotation()), true));
 	// then see, where we need to re-position depending on text, font ...
-	QFontMetrics qfm(font());
-	qreal textwidth  = qfm.horizontalAdvance(toPlainText());
+	// (the widest line, not the whole text measured as one line)
+	qreal textwidth  = document()->idealWidth() - 2 * document()->documentMargin();
 	// ... and angle!!!
 	qreal rot = qRound(QET::correctAngle(rotation(), true));
 	qreal c = qCos(qDegreesToRadians(rot));
 	qreal s = qSin(qDegreesToRadians(rot));
 	// Now: Move!
-	qreal x = (-1) * pos().x() - c * (textwidth);
+	qreal x = 2 * axis_x - pos().x() - c * (textwidth);
 	qreal y = pos().y() - s * (textwidth);
 	setPos(x, y);
 }
 
-void PartText::flip() {
+void PartText::flip(qreal axis_y) {
 	// at first: rotate the text:
 	QGraphicsObject::setRotation(QET::correctAngle((360-rotation()), true));
 	// then see, where we need to re-position depending on text, font ...
@@ -103,7 +113,7 @@ void PartText::flip() {
 	qreal s = qSin(qDegreesToRadians(rot));
 	// Now: Move!
 	qreal x = pos().x() - s * (textheight);
-	qreal y = (-1) * pos().y() + c * (textheight);
+	qreal y = 2 * axis_y - pos().y() + c * (textheight);
 	setPos(x, y);
 }
 
@@ -114,6 +124,11 @@ void PartText::flip() {
 */
 void PartText::fromXml(const QDomElement &xml_element) {
 	bool ok;
+
+	const QUuid uuid(xml_element.attribute(QStringLiteral("uuid")));
+	if (!uuid.isNull()) {
+		m_uuid = uuid;
+	}
 
 	if (xml_element.hasAttribute("size")) {
 		int font_size = xml_element.attribute("size").toInt(&ok);
@@ -149,6 +164,10 @@ void PartText::fromXml(const QDomElement &xml_element) {
 	setPos(xml_element.attribute("x").toDouble(),
 			xml_element.attribute("y").toDouble());
 	QGraphicsObject::setRotation(QET::correctAngle(xml_element.attribute("rotation", QString::number(0)).toDouble()));
+
+	m_anchor_to_alignment = xml_element.attribute("anchor") == QLatin1String("alignment");
+	if (m_anchor_to_alignment)
+		setPos(pos() - anchorOffset());
 }
 
 /**
@@ -160,8 +179,10 @@ const QDomElement PartText::toXml(QDomDocument &xml_document) const
 {
 	QDomElement xml_element = xml_document.createElement(xmlName());
 
-	qreal x   = (qRound(pos().x() * 100.0) / 100.0);
-	qreal y   = (qRound(pos().y() * 100.0) / 100.0);
+	const QPointF anchor = m_anchor_to_alignment ? pos() + anchorOffset()
+												 : pos();
+	qreal x   = (qRound(anchor.x() * 100.0) / 100.0);
+	qreal y   = (qRound(anchor.y() * 100.0) / 100.0);
 	qreal rot = (qRound(rotation() * 10.0) /  10.0);
 	xml_element.setAttribute("x", QString::number(x));
 	xml_element.setAttribute("y", QString::number(y));
@@ -169,6 +190,7 @@ const QDomElement PartText::toXml(QDomDocument &xml_document) const
 	xml_element.setAttribute("font", QETUtils::fontToString(font()));
 	xml_element.setAttribute("rotation", QString::number(rot));
 	xml_element.setAttribute("color", defaultTextColor().name());
+	xml_element.setAttribute("uuid", m_uuid.toString());
 
 		// Only written when different from the historical behaviour, so
 		// existing .elmt files round-trip byte-identical.
@@ -181,6 +203,8 @@ const QDomElement PartText::toXml(QDomDocument &xml_document) const
 		xml_element.setAttribute("Valignment", me.valueToKey(Qt::AlignBottom));
 	else if (m_alignment & Qt::AlignVCenter)
 		xml_element.setAttribute("Valignment", me.valueToKey(Qt::AlignVCenter));
+	if (m_anchor_to_alignment)
+		xml_element.setAttribute("anchor", "alignment");
 
 	return(xml_element);
 }
@@ -428,6 +452,25 @@ void PartText::finishAlignment()
 	setPos(pos() - (pa - p));
 }
 
+/**
+	@brief PartText::anchorOffset
+	@return the vector from the baseline-left of the text to the point
+	written as x/y with anchor="alignment" (#1251): the left edge, centre or
+	right edge of the text, without the document margin, on the baseline.
+	Uses the same width as ElementPictureFactory::parseText, which draws
+	without a margin.
+*/
+QPointF PartText::anchorOffset() const
+{
+	qreal width = document()->idealWidth() - 2 * document()->documentMargin();
+	qreal dx = 0;
+	if (m_alignment & Qt::AlignRight)
+		dx = width;
+	else if (m_alignment & Qt::AlignHCenter)
+		dx = width / 2;
+	return QTransform().rotate(rotation()).map(QPointF(dx, 0));
+}
+
 void PartText::setFont(const QFont &font) {
 	if (font != this -> font()) {
 		prepareAlignment();
@@ -440,6 +483,14 @@ void PartText::setFont(const QFont &font) {
 		// at a different spot after save/reopen (the position recomputes from
 		// the saved font on load). See #158.
 		adjustItemPosition();
+		// Keep real_font_size_ in sync with the actual font. It's the base
+		// size startUserTransformation()/handleUserTransformation() scale
+		// from when the user drags a resize handle, and flip() also reads it
+		// to reposition the item. Left stale here, either one computes from
+		// whatever size the item had when it was first created, ignoring any
+		// size set since (toolbar, property editor, or loaded from XML) -
+		// found investigating #158.
+		real_font_size_ = font.pointSize();
 		emit fontChanged(font);
 	}
 }
@@ -470,7 +521,7 @@ void PartText::mouseReleaseEvent(QGraphicsSceneMouseEvent *event) {
 		m_origin_pos != pos())
 	{
 		QPropertyUndoCommand *undo = new QPropertyUndoCommand(this, "pos", QVariant(m_origin_pos), QVariant(pos()));
-		undo -> setText(tr("Déplacer un texte"));
+		undo -> setText(tr("Move a text"));
 		undo -> enableAnimation();
 		elementScene() -> undoStack().push(undo);
 	}
@@ -536,10 +587,10 @@ void PartText::endEdition()
 		QString new_text = toPlainText();
 		if (previous_text != new_text) {
 			QPropertyUndoCommand *undo = new QPropertyUndoCommand(this, "text", previous_text, new_text);
-			undo -> setText(tr("Modifier un champ texte"));
+			undo -> setText(tr("Edit the text field"));
 			undoStack().push(undo);
-			previous_text = QString();
 		}
+		previous_text = QString();
 	}
 
 	// deselectionne le texte

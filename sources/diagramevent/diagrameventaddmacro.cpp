@@ -4,19 +4,22 @@
  */
 #include "diagrameventaddmacro.h"
 
-#include "../diagram.h"
-#include "../qetapp.h"
-#include "../qetdiagrameditor.h"
-#include "../qetproject.h"
-#include "../ElementsCollection/xmlelementcollection.h"
-#include "../NameList/nameslist.h"
-#include "../diagramcommands.h"
-#include "../diagramcontent.h"
+#include <diagram.h>
+#include <qetapp.h>
+#include <qetdiagrameditor.h>
+#include <qetproject.h>
+#include <ElementsCollection/xmlelementcollection.h>
+#include <NameList/nameslist.h>
+#include <diagramcommands.h>
+#include <diagramcontent.h>
 #include <QFile>
 #include <QDebug>
 #include <QGraphicsSceneMouseEvent>
+#include <ui/macrolabelsdialog.h>
+#include <utils/qetsettings.h>
 #include <QStatusBar>
 #include <QPainter>
+#include <QSettings>
 
 DiagramEventAddMacro::DiagramEventAddMacro(const ElementsLocation &location, Diagram *diagram, QPointF pos) :
 DiagramEventInterface(diagram),
@@ -63,9 +66,22 @@ m_preview_item(nullptr)
 		QDomElement diagram_node = root.firstChildElement("diagram_content").firstChildElement("diagram");
 
 		if (!diagram_node.isNull()) {
+			dummy_diagram->setDisplayGrid(false);
 			dummy_diagram->fromXml(diagram_node, QPointF(0, 0), false, nullptr);
 
+			// Compute bounding rect of TOP-LEVEL items only (matching fromXml's added_items logic)
+			// Child items (DynamicElementTextItem, Terminal) are NOT included - they move with parents
+			QRectF top_level_rect;
+			for (auto *item : dummy_diagram->items()) {
+				if (!item->parentItem()) {
+					top_level_rect = top_level_rect.united(
+								item->mapToScene(item->boundingRect()).boundingRect());
+				}
+			}
+			m_items_top_left = top_level_rect.topLeft();
+
 			QRectF scene_rect = dummy_diagram->itemsBoundingRect();
+
 			if (!scene_rect.isEmpty()) {
 				QPixmap pixmap(scene_rect.toAlignedRect().size());
 				pixmap.fill(Qt::transparent);
@@ -74,14 +90,20 @@ m_preview_item(nullptr)
 				dummy_diagram->render(&painter, QRectF(QPointF(0,0), scene_rect.size()), scene_rect);
 
 				m_preview_item = new QGraphicsPixmapItem(pixmap);
-				m_preview_item->setOffset(scene_rect.topLeft());
+					// Anchor the preview on the template's own top-left
+					// corner, where addMacro() puts it, not on the origin of
+					// the folio it was saved from: a template saved from the
+					// middle of a folio was otherwise shown, and placed, that
+					// far below and to the right of the cursor.
+				m_preview_item->setOffset(scene_rect.topLeft() - m_items_top_left);
 			}
 		}
 
-		if (m_preview_item) {
-			m_preview_item->setPos(Diagram::snapToGrid(pos));
-			m_preview_item->setOpacity(0.6);
-			m_diagram->addItem(m_preview_item);
+	if (m_preview_item) {
+		QPointF snapped = Diagram::snapToGrid(pos);
+		m_preview_item->setPos(snapped);
+		m_preview_item->setOpacity(0.6);
+		m_diagram->addItem(m_preview_item);
 			m_running = true;
 		}
 
@@ -115,10 +137,11 @@ void DiagramEventAddMacro::mouseMoveEvent(QGraphicsSceneMouseEvent *event)
 {
 	if (m_preview_item) {
 		const auto pos_{Diagram::snapToGrid(event->scenePos())};
+
 		m_preview_item->setPos(pos_);
 
 		if (m_status_bar) {
-			m_status_bar->showMessage(QString("x %1 : y %2 (Makro-Anker)").arg(QString::number(pos_.x()), QString::number(pos_.y())));
+			m_status_bar->showMessage(QString("x %1 : y %2").arg(QString::number(pos_.x()), QString::number(pos_.y())));
 		}
 	}
 	event->setAccepted(true);
@@ -139,7 +162,8 @@ void DiagramEventAddMacro::mouseReleaseEvent(QGraphicsSceneMouseEvent *event)
 			emit finish();
 		}
 		else if (event->button() == Qt::LeftButton) {
-			addMacro(Diagram::snapToGrid(event->scenePos()));
+			QPointF snapped = Diagram::snapToGrid(event->scenePos());
+			addMacro(snapped);
 		}
 	}
 	event->setAccepted(true);
@@ -229,6 +253,29 @@ bool DiagramEventAddMacro::loadMacro()
 	return true;
 }
 
+/**
+	@brief DiagramEventAddMacro::askLabels
+	Asks for the macro's device labels, ?name values and question-mark
+	texts, when the setting says so, and writes the answers in @p diagram.
+	@return false to place nothing
+*/
+bool DiagramEventAddMacro::askLabels(QDomElement &diagram)
+{
+	QList<MacroLabels::Field> fields = MacroLabels::fields(m_macro_doc.documentElement());
+	if (fields.isEmpty() || !QetSettings::askLabelsPlacingMacro())
+		return true;
+	MacroLabels::propose(fields, m_diagram);
+	if (m_asker) {
+		if (!m_asker(fields)) return false;
+	} else {
+		MacroLabelsDialog dialog(fields, m_diagram->views().isEmpty() ? nullptr : m_diagram->views().first());
+		if (dialog.exec() != QDialog::Accepted) return false;
+		fields = dialog.fields();
+	}
+	MacroLabels::apply(diagram, fields);
+	return true;
+}
+
 void DiagramEventAddMacro::addMacro(QPointF final_pos)
 {
 	QDomElement root = m_macro_doc.documentElement();
@@ -236,14 +283,27 @@ void DiagramEventAddMacro::addMacro(QPointF final_pos)
 
 	if (!diagram_node.isNull()) {
 		QDomElement cloned_node = diagram_node.cloneNode(true).toElement();
-
-		QPointF target_pos = final_pos;
-
+		if (!askLabels(cloned_node)) return;
 		DiagramContent pasted_content;
 
-		m_diagram->fromXml(cloned_node, target_pos, false, &pasted_content);
+			// fromXml() puts the template's top-left corner on final_pos,
+			// under the cursor. It skips that for a null position, which
+			// would leave the items where they were saved, so a click on
+			// the folio origin is nudged by less than it snaps away.
+		if (final_pos.isNull()) {
+			final_pos = QPointF(0.1, 0.1);
+		}
+		m_diagram->fromXml(cloned_node, final_pos, false, &pasted_content);
 		m_diagram->refreshContents();
 
-		m_diagram->undoStack().push(new PasteDiagramCommand(m_diagram, pasted_content));
+			// Prevent PasteDiagramCommand from erasing labels (BMK)
+		QSettings settings;
+		bool saved_erase = settings.value("diagramcommands/erase-label-on-copy", true).toBool();
+		settings.setValue("diagramcommands/erase-label-on-copy", false);
+			//and does not number them either: the labels are the ones saved
+		auto *paste = new PasteDiagramCommand(m_diagram, pasted_content);
+		paste->setAutoNumbering(false);
+		m_diagram->undoStack().push(paste);
+		settings.setValue("diagramcommands/erase-label-on-copy", saved_erase);
 	}
 }

@@ -13,6 +13,20 @@ on:
         description: "Run ID of 'Windows Build' (leave empty for automatic)"
         required: false
         default: ""
+      signing_policy:
+        description: "SignPath signing policy (release-signing uses the release certificate)"
+        type: choice
+        options:
+          - test-signing
+          - release-signing
+        default: release-signing
+
+# Rolling Qt6 nightly release, updated on every build. Replaces the old
+# "nightly" tag, which became immutable while the "Release immutability"
+# setting was briefly enabled (Oct. 2026) — see the note on
+# publish-nightly-assets in windows-build.yml.
+env:
+  NIGHTLY_TAG: nightly-qt6
 
 jobs:
   build-msi:
@@ -25,26 +39,27 @@ jobs:
 
     strategy:
       fail-fast: false
+      # Single-entry matrix kept on purpose (rather than flattening the job):
+      # matrix.flavor is used as part of the MSI ProductCode seed, so changing
+      # it would generate a new ProductCode and break upgrade detection for
+      # existing installs. Keeping "qt6" here preserves continuity.
       matrix:
         include:
-          - flavor: qt5
-            portable_artifact: qelectrotech-windows-portable
-            version_source: qetversion   # parsed from sources/qetversion.cpp
-            label_suffix: ""
-            experimental: false
           - flavor: qt6
             portable_artifact: qelectrotech-windows-portable-qt6
             version_source: hardcoded    # see note in "Extract version" step
-            label_suffix: "-qt6-EXPERIMENTAL"
-            experimental: true
+            label_suffix: "-qt6"
+            experimental: false
 
     permissions:
       contents: write
       pages: write
       id-token: write  # Required by SignPath
 
+    env:
+      SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+
     outputs:
-      qt5_msi: ${{ steps.export.outputs.msi_name_qt5 }}
       qt6_msi: ${{ steps.export.outputs.msi_name_qt6 }}
 
     steps:
@@ -58,28 +73,50 @@ jobs:
 
       # ----------------------------------------------------------------
       # 2. Download the portable artifact for this flavor
+      #
+      #    Wrapped in nick-fields/retry: actions/download-artifact@v8 has
+      #    shown repeated "Artifact download failed after 5 retries"
+      #    failures on this cross-workflow download (via run-id) — not a
+      #    real content/digest problem, just flaky Azure blob delivery.
+      #    Two separate occurrences observed within days of each other
+      #    (different artifact IDs/digests, same failure signature), each
+      #    one enough to fail build-msi outright and block the rest of the
+      #    pipeline. Retrying the whole download 3x is cheap insurance.
+      #    Switched to `gh run download` here because nick-fields/retry
+      #    can only retry a shell command, not re-invoke a `uses:` step.
       # ----------------------------------------------------------------
       - name: Download portable artifact
-        uses: actions/download-artifact@v8
+        uses: nick-fields/retry@v3
         with:
-          name: ${{ matrix.portable_artifact }}
-          path: artifact\files
-          # workflow_run => use the triggering run's ID
-          # workflow_dispatch => use input run_id if provided, otherwise current run
-          run-id: ${{ github.event.workflow_run.id || github.event.inputs.run_id || github.run_id }}
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          repository: ${{ github.repository }}
+          timeout_minutes: 10
+          max_attempts: 3
+          retry_wait_seconds: 30
+          shell: pwsh
+          command: |
+            if (Test-Path "artifact\files") { Remove-Item -Recurse -Force "artifact\files" }
+            New-Item -ItemType Directory -Force -Path "artifact\files" | Out-Null
+
+            $runId = "${{ github.event.workflow_run.id || github.event.inputs.run_id || github.run_id }}"
+            gh run download $runId `
+              --repo "${{ github.repository }}" `
+              --name "${{ matrix.portable_artifact }}" `
+              --dir "artifact\files"
+
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "gh run download failed (exit $LASTEXITCODE)"
+              exit $LASTEXITCODE
+            }
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # ----------------------------------------------------------------
       # 3. Extract version
-      #    Qt5: parsed from sources/qetversion.cpp (single source of truth
-      #         for the software's own reported version).
       #    Qt6: hardcoded "0.200.1" here — deliberately NOT parsed from the
       #         binary/source, since Qt-version self-detection inside the
       #         compiled code proved unreliable (see commit e1aa65f). The CI
       #         matrix entry already knows for certain which flavor it is
-      #         packaging, so the experimental-track label is set explicitly
-      #         at the packaging level instead.
+      #         packaging, so the version label is set explicitly at the
+      #         packaging level instead.
       # ----------------------------------------------------------------
       - name: Extract version
         id: version
@@ -125,10 +162,9 @@ jobs:
           Write-Host "Version MSI     : $verMsi"
           Write-Host "Version display : $verDisplay"
 
-          # Qt platform argument: only Qt5 needs the QTBUG-83161 font-rendering
-          # workaround (GDI backend). Qt6 uses DirectWrite by default and does
-          # not need it. Computed once here so both the bundled "Lancer QET.bat"
-          # and the MSI shortcuts (wix build -d QtPlatformArgs=...) stay in sync.
+          # Qt platform argument: kept from the Qt5 era (QTBUG-83161
+          # font-rendering workaround, GDI backend). Qt6 uses DirectWrite by
+          # default and does not need it, so this always resolves empty now.
           if ("${{ matrix.flavor }}" -eq "qt5") {
             $qtArgs = "-platform windows:fontengine=freetype"
           } else {
@@ -228,10 +264,10 @@ jobs:
           Write-Host "Lancer QET.bat replaced for MSI installation (qtArgs: '$qtArgs')."
 
       # ----------------------------------------------------------------
-      # 9. Build the MSI (unsigned)
-      #    Qt6 (experimental) uses a distinct ProductCode seed so it never
-      #    collides with / upgrades over the Qt5 MSI — they must be able to
-      #    coexist as clearly separate installs.
+      # 9. Build the MSI (unsigned at this stage — signing happens below)
+      #    Qt6 keeps its own ProductCode seed (distinct from the retired Qt5
+      #    MSI), so a machine that still has the old Qt5 MSI installed gets a
+      #    separate, coexisting install rather than an unexpected upgrade.
       # ----------------------------------------------------------------
       - name: Build MSI
         shell: pwsh
@@ -289,24 +325,50 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-      # Qt6 stays on the unsigned/experimental track (no signing request for
-      # this flavor), and forks never have the SignPath secrets, so guard on
-      # both: only qt5, and only in the upstream repo.
+      # Qt6 is now signed too (previously excluded while Qt5 was the stable
+      # track and Qt6 was experimental-only). The remaining guard is the fork
+      # check: forks never have the SignPath secrets, and a fork-originated
+      # PR/run must never attempt a signing request.
       # (cf. DieterMayerOSS:fix/msi-signing-fork-guard, d3f60c88)
+      # Signing policy: the nightly (workflow_run) uses test-signing. A manual
+      # run can pick release-signing, which signs with the SignPath Foundation
+      # release certificate (granted Dec. 2026). A release-signing failure
+      # fails the job (an unsigned release MSI must not ship by accident);
+      # a test-signing failure stays non-blocking so the nightly MSI still
+      # ships (unsigned). The policy list is in CODE_SIGNING_POLICY.md.
       - name: Sign MSI via SignPath
-        if: matrix.flavor == 'qt5' && github.repository == 'qelectrotech/qelectrotech-source-mirror'
+        id: sign
+        if: github.repository == 'qelectrotech/qelectrotech-source-mirror' && env.SIGNPATH_API_TOKEN != ''
+        continue-on-error: ${{ github.event.inputs.signing_policy != 'release-signing' }}
         uses: signpath/github-action-submit-signing-request@v2
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
           project-slug: 'qelectrotech-source-mirror'
-          signing-policy-slug: 'test-signing'
+          signing-policy-slug: ${{ github.event.inputs.signing_policy || 'release-signing' }}
           artifact-configuration-slug: 'MSI'
           github-artifact-id: ${{ steps.upload_unsigned.outputs.artifact-id }}
           wait-for-completion: true
+          # release-signing may wait for an approver: allow up to 1 hour.
+          wait-for-completion-timeout-in-seconds: 3600
           output-artifact-directory: 'dist\'
 
+      # If signing succeeded, SignPath already overwrote dist\*.msi with the
+      # signed copy (output-artifact-directory above) — nothing to do here.
+      # If it failed/was skipped, dist\*.msi is still the unsigned MSI from
+      # the "Build MSI" step, so the rest of the pipeline just ships that.
+      - name: Report signing status
+        if: always()
+        shell: pwsh
+        run: |
+          if ("${{ steps.sign.outcome }}" -eq "success") {
+            Write-Host "MSI signed successfully via SignPath."
+          } else {
+            Write-Warning "MSI signing skipped or failed (outcome: ${{ steps.sign.outcome }}) — shipping UNSIGNED MSI. Check the SignPath signing request (policy: ${{ github.event.inputs.signing_policy || 'release-signing' }})."
+          }
+
       - name: Upload signed MSI artifact
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: qelectrotech-windows-msi-${{ matrix.flavor }}
@@ -314,24 +376,44 @@ jobs:
           retention-days: 40
           if-no-files-found: error
 
-      - name: Delete old nightly .msi asset for this flavor
+      - name: Delete old nightly .msi asset
+        # Only run if a new MSI actually exists in dist/ — otherwise the old
+        # (still working) nightly .msi would be deleted without anything to
+        # replace it, leaving the nightly release with no MSI at all until
+        # the next successful build (see windows-msi-pipeline notes,
+        # run 35694391567: an upstream artifact-download failure meant
+        # dist\*.msi never existed for that run).
+        if: always() && hashFiles('dist/*.msi') != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
-          $pattern = if ("${{ matrix.flavor }}" -eq "qt6") { "-qt6-EXPERIMENTAL.*\\.msi$" } else { "\\.msi$" }
-          $names = gh release view nightly --repo $env:REPO --json assets --jq ".assets[] | select(.name | test(`"$pattern`")) | .name"
+          # The release may not exist yet (e.g. a manual MSI run before
+          # windows-build.yml has published anything on NIGHTLY_TAG):
+          # nothing to delete then.
+          gh release view $env:NIGHTLY_TAG --repo $env:REPO *> $null
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host "Release '$env:NIGHTLY_TAG' does not exist yet — nothing to delete."
+            exit 0
+          }
+          $pattern = "-qt6.*\\.msi$"
+          $names = gh release view $env:NIGHTLY_TAG --repo $env:REPO --json assets --jq ".assets[] | select(.name | test(`"$pattern`")) | .name"
           foreach ($name in ($names -split "`n" | Where-Object { $_ })) {
-            if ("${{ matrix.flavor }}" -eq "qt5" -and $name -match "-qt6-EXPERIMENTAL") { continue }
             Write-Host "Deleting old asset: $name"
-            gh release delete-asset nightly $name --repo $env:REPO --yes
+            gh release delete-asset $env:NIGHTLY_TAG $name --repo $env:REPO --yes
           }
         shell: pwsh
 
+      # prerelease / make_latest set explicitly: if this step happens to
+      # create the release (it does not exist yet), it must not become the
+      # repository's "Latest" release.
       - name: Upload MSI to nightly release
+        if: always() && hashFiles('dist/*.msi') != ''
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: nightly
+          tag_name: ${{ env.NIGHTLY_TAG }}
+          prerelease: true
+          make_latest: false
           files: dist/*.msi
           fail_on_unmatched_files: true
         env:
@@ -342,11 +424,7 @@ jobs:
         shell: pwsh
         run: |
           $name = "$env:MSI_NAME"
-          if ("${{ matrix.flavor }}" -eq "qt6") {
-            echo "msi_name_qt6=$name" >> $env:GITHUB_OUTPUT
-          } else {
-            echo "msi_name_qt5=$name" >> $env:GITHUB_OUTPUT
-          }
+          echo "msi_name_qt6=$name" >> $env:GITHUB_OUTPUT
 
       - name: Summary
         if: always()
@@ -354,16 +432,68 @@ jobs:
         run: |
           Write-Host "=== MSI build summary (${{ matrix.flavor }}) ==="
           Write-Host "Version : ${{ steps.version.outputs.VERSION_DISPLAY }}"
-          Write-Host "Experimental : ${{ matrix.experimental }}"
+          Write-Host "Signed  : ${{ steps.sign.outcome == 'success' }}"
 
   # ---------------------------------------------------------------------------
-  # Job 2 : Génère et déploie la page GitHub Pages une fois les DEUX MSI
-  # (Qt5 + Qt6) publiés, pour que toutes les URLs soient connues.
+  # Linux AppImage, built in parallel with the MSI, only when the Windows
+  # CI/CD runs (same condition as build-msi). See linux-appimage.yml and
+  # build-aux/linux/appimage/appimage.readme.
+  # `with:` cannot read the env context: nightly_tag repeats NIGHTLY_TAG.
+  # ---------------------------------------------------------------------------
+  build-appimage:
+    name: Linux AppImage
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    uses: ./.github/workflows/linux-appimage.yml
+    with:
+      ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      nightly_tag: nightly-qt6
+    permissions:
+      contents: write
+
+  # ---------------------------------------------------------------------------
+  # macOS DMG (universal, not signed), built in parallel with the MSI, only
+  # when the Windows CI/CD runs (same condition as build-msi). See
+  # macos-dmg.yml and build-aux/macos/homebrew/homebrew.readme.
+  # `with:` cannot read the env context: nightly_tag repeats NIGHTLY_TAG.
+  # ---------------------------------------------------------------------------
+  build-dmg:
+    name: macOS DMG
+    if: >
+      github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success'
+    uses: ./.github/workflows/macos-dmg.yml
+    with:
+      ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+      nightly_tag: nightly-qt6
+    permissions:
+      contents: write
+
+  # ---------------------------------------------------------------------------
+  # Job 2 : Génère et déploie la page GitHub Pages une fois le MSI publié,
+  # pour que toutes les URLs soient connues.
+  # It also waits for the AppImage and the DMG, so the page lists them; an
+  # AppImage or DMG failure does not block the page (the condition below
+  # only looks at build-msi).
   # ---------------------------------------------------------------------------
   deploy-pages:
-    needs: build-msi
+    needs: [build-msi, build-appimage, build-dmg]
     runs-on: ubuntu-latest
-    if: always() && needs.build-msi.result == 'success'
+    # Regenerate the page whenever the MSI job actually ran (success OR
+    # packaging/signing failure) — not only on full success.
+    # The step below queries the published assets on the NIGHTLY_TAG
+    # release itself, so it already handles a missing MSI natively (empty
+    # MSI_NAME -> no MSI button on the page). The page only needs the
+    # exe/zip already published by windows-build.yml, independent of the
+    # MSI's fate.
+    # Only "skipped"/"cancelled" are excluded: if build-msi never ran at
+    # all (e.g. Windows Build itself failed), there is nothing new to
+    # publish and regenerating the page would be pointless.
+    if: >
+      always() &&
+      needs.build-msi.result != 'skipped' &&
+      needs.build-msi.result != 'cancelled'
     permissions:
       contents: write
       pages: write
@@ -386,28 +516,30 @@ jobs:
           set -euo pipefail
           REPO="${{ github.repository }}"
 
-          ASSETS=$(gh release view nightly --repo "$REPO" --json assets --jq '.assets[].name')
+          ASSETS=$(gh release view "$NIGHTLY_TAG" --repo "$REPO" --json assets --jq '.assets[].name')
 
-          EXE_NAME=$(echo "$ASSETS" | grep -v 'qt6' | grep '\.exe$' | head -1)
-          ZIP_NAME=$(echo "$ASSETS" | grep -v 'qt6' | grep '\.zip$' | head -1)
-          MSI_NAME=$(echo "$ASSETS" | grep -v 'qt6' | grep '\.msi$' | head -1 || echo "")
+          EXE_NAME=$(echo "$ASSETS" | grep 'qt6' | grep '\.exe$' | head -1 || echo "")
+          ZIP_NAME=$(echo "$ASSETS" | grep 'qt6' | grep '\.zip$' | head -1 || echo "")
+          MSI_NAME=$(echo "$ASSETS" | grep 'qt6' | grep '\.msi$' | head -1 || echo "")
+          # The Linux AppImage name carries no "qt6": only Qt6 builds publish one.
+          APPIMAGE_NAME=$(echo "$ASSETS" | grep '\.AppImage$' | head -1 || echo "")
+          # Same for the macOS DMG (universal, Qt6 only).
+          DMG_NAME=$(echo "$ASSETS" | grep '\.dmg$' | head -1 || echo "")
 
-          EXE_QT6_NAME=$(echo "$ASSETS" | grep 'qt6' | grep '\.exe$' | head -1 || echo "")
-          ZIP_QT6_NAME=$(echo "$ASSETS" | grep 'qt6' | grep '\.zip$' | head -1 || echo "")
-          MSI_QT6_NAME=$(echo "$ASSETS" | grep 'qt6' | grep '\.msi$' | head -1 || echo "")
+          if [ -z "$EXE_NAME" ] || [ -z "$ZIP_NAME" ]; then
+            echo "::error::No Qt6 .exe/.zip found on release '$NIGHTLY_TAG' — refusing to publish a page with dead links."
+            exit 1
+          fi
 
-          BASE="https://github.com/$REPO/releases/download/nightly"
+          BASE="https://github.com/$REPO/releases/download/$NIGHTLY_TAG"
           INSTALLER_URL="$BASE/$EXE_NAME"
           PORTABLE_URL="$BASE/$ZIP_NAME"
           MSI_URL=""
           [ -n "$MSI_NAME" ] && MSI_URL="$BASE/$MSI_NAME"
-
-          INSTALLER_QT6_URL=""
-          PORTABLE_QT6_URL=""
-          MSI_QT6_URL=""
-          [ -n "$EXE_QT6_NAME" ] && INSTALLER_QT6_URL="$BASE/$EXE_QT6_NAME"
-          [ -n "$ZIP_QT6_NAME" ] && PORTABLE_QT6_URL="$BASE/$ZIP_QT6_NAME"
-          [ -n "$MSI_QT6_NAME" ] && MSI_QT6_URL="$BASE/$MSI_QT6_NAME"
+          APPIMAGE_URL=""
+          [ -n "$APPIMAGE_NAME" ] && APPIMAGE_URL="$BASE/$APPIMAGE_NAME"
+          DMG_URL=""
+          [ -n "$DMG_NAME" ] && DMG_URL="$BASE/$DMG_NAME"
 
           SHA="${{ github.event.workflow_run.head_sha || github.sha }}"
           SHORT="${SHA:0:7}"
@@ -417,7 +549,9 @@ jobs:
 
           export DATE SHORT REPO SHA RUN_URL RUN_NUMBER
           export INSTALLER_URL PORTABLE_URL MSI_URL
-          export INSTALLER_QT6_URL PORTABLE_QT6_URL MSI_QT6_URL
+          export APPIMAGE_URL APPIMAGE_NAME
+          export DMG_URL DMG_NAME
+          export NIGHTLY_TAG
 
           python3 source/build-aux/generate-page.py
 

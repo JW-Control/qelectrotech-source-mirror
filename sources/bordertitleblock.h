@@ -20,6 +20,7 @@
 #include "autoNum/numerotationcontext.h"
 #include "borderproperties.h"
 #include "diagramcontext.h"
+#include "projectorigin.h"
 #include "titleblockproperties.h"
 
 #include <QDate>
@@ -27,8 +28,11 @@
 #include <QRectF>
 class QPainter;
 class DiagramPosition;
+class ProjectLanguages;
 class TitleBlockTemplate;
 class TitleBlockTemplateRenderer;
+class Diagram;
+class projectDataBase;
 /**
 	@brief The BorderTitleBlock class
 	This class represents the border and the titleblock which frame a
@@ -50,29 +54,30 @@ class BorderTitleBlock : public QObject
 		void draw(QPainter *painter);
 		void drawDxf(QString &, int);
 	
-		//METHODS TO GET DIMENSION
+		//METHODS TO GET DIMENSION. A folio placed in a project reads them
+		//from the project's store, any other from its own copy.
 		//COLUMNS
 		/// @return the number of columns
-		int   columnsCount() const { return(columns_count_); }
+		int columnsCount() const { const BorderProperties *s = storedBorder(); return(s ? s->columns_count : columns_count_); }
 		/// @return the columns width, in pixels
-		qreal columnsWidth() const { return(columns_width_); }
+		qreal columnsWidth() const { const BorderProperties *s = storedBorder(); return(s ? s->columns_width : columns_width_); }
 		/// @return the total width of all columns, headers excluded
 		qreal columnsTotalWidth() const {
-			return(columns_count_ * columns_width_); }
+			return(columnsCount() * columnsWidth()); }
 		/// @return the column headers height, in pixels
 		qreal columnsHeaderHeight() const {
-			return(columns_header_height_); }
-	
+			const BorderProperties *s = storedBorder(); return(s ? s->columns_header_height : columns_header_height_); }
+
 		//ROWS
 		/// @return the number of rows
-		int rowsCount() const { return(rows_count_); }
+		int rowsCount() const { const BorderProperties *s = storedBorder(); return(s ? s->rows_count : rows_count_); }
 		/// @return the rows height, in pixels
-		qreal rowsHeight() const { return(rows_height_); }
+		qreal rowsHeight() const { const BorderProperties *s = storedBorder(); return(s ? s->rows_height : rows_height_); }
 		/// @return the total height of all rows, headers excluded
 		qreal rowsTotalHeight() const {
-			return(rows_count_ * rows_height_); }
+			return(rowsCount() * rowsHeight()); }
 		/// @return la rows header width, in pixels
-		qreal rowsHeaderWidth() const { return(rows_header_width_); }
+		qreal rowsHeaderWidth() const { const BorderProperties *s = storedBorder(); return(s ? s->rows_header_width : rows_header_width_); }
 		/// @return the edge where title block is docked
 		Qt::Edge titleBlockEdge() const { return(m_edge); }
 	
@@ -97,6 +102,8 @@ class BorderTitleBlock : public QObject
 		QRectF titleBlockRect () const;
 
 		DiagramContext titleblockInformation() const;
+		DiagramContext shownTitleblockInformation() const;
+		void setLanguages(const ProjectLanguages *languages);
 	private:
 		QRectF titleBlockRectForQPainter () const;
 
@@ -107,48 +114,78 @@ class BorderTitleBlock : public QObject
 		QRectF outsideBorderRect() const;
 		QRectF insideBorderRect() const;
 	
-		// methods to get title block basic data
+		// methods to get title block basic data. A folio placed in a
+		// project reads them from the project's store, any other from its
+		// own copy.
 		/// @return the value of the title block "Author" field
-		QString author() const { return(btb_author_); }
+		QString author() const { const TitleBlockProperties *s = stored(); return(s ? s->author : btb_author_); }
 		/// @return the value of the title block "Date" field
-		QDate date() const { return(btb_date_); }
+		QDate date() const { const TitleBlockProperties *s = stored(); return(s ? s->date : btb_date_); }
 		/// @return the value of the title block "Title" field
-		QString title() const { return(btb_title_); }
+		QString title() const { const TitleBlockProperties *s = stored(); return(s ? s->title : btb_title_); }
 		/// @return the value of the title block "Folio" field
-		QString folio() const { return(btb_folio_); }
+		QString folio() const { const TitleBlockProperties *s = stored(); return(s ? s->folio : btb_folio_); }
 		/// @return the value of the title block "Folio" field as displayed
 		QString finalfolio() const { return(btb_final_folio_); }
 		/// @return the value of the title block "Plant" field
-		QString plant() const { return(btb_plant_); }
+		QString plant() const { const TitleBlockProperties *s = stored(); return(s ? s->plant : btb_plant_); }
 		/// @return the value of the title block "Locmach" field
-		QString locmach() const { return(btb_locmach_); }
+		QString locmach() const { const TitleBlockProperties *s = stored(); return(s ? s->locmach : btb_locmach_); }
+		/// @return the folio's own group, empty when it takes its plant's
+		QString folioGroup() const { const TitleBlockProperties *s = stored(); return(s ? s->folio_group : btb_folio_group_); }
+		/// @return the folio's own sub-group, empty when it takes its location's
+		QString folioSubgroup() const { const TitleBlockProperties *s = stored(); return(s ? s->folio_subgroup : btb_folio_subgroup_); }
+		/// @return the folio's higher-level function (IEC 81346 "=="), above its plant
+		QString higherPlant() const { const TitleBlockProperties *s = stored(); return(s ? s->higher_plant : btb_higher_plant_); }
+		/// @return the folio's higher-level location (IEC 81346 "++"), above its location
+		QString higherLocation() const { const TitleBlockProperties *s = stored(); return(s ? s->higher_location : btb_higher_location_); }
+		/// @return the kind of document the folio is (IEC 61355), empty for none
+		QString documentKind() const { const TitleBlockProperties *s = stored(); return(s ? s->document_kind : btb_document_kind_); }
+		/// The full name of a sheet, "=PLANT+LOC&EFS/3" (%{folio_designation})
+		static QString folioDesignation(const QString &plant, const QString &location,
+										const QString &document_kind, int folio_number);
 		/// @return the value of the revision index block "Folio" field
-		QString indexrev() const { return(btb_indexrev_); }
+		QString indexrev() const { const TitleBlockProperties *s = stored(); return(s ? s->indexrev : btb_indexrev_); }
 		/// @return the value of the title block "File" field
-		QString fileName() const { return(btb_filename_); }
+		QString fileName() const { const TitleBlockProperties *s = stored(); return(s ? s->filename : btb_filename_); }
 		/// @return the value of the title block Additional Fields
-		QString version() const { return(btb_version_); }
+		QString version() const { const TitleBlockProperties *s = stored(); return(s ? s->version : btb_version_); }
 		/// @return the value of the title block Additional Fields
 		DiagramContext additionalFields() const {
-			return (additional_fields_); }
+			const TitleBlockProperties *s = stored(); return(s ? s->context : additional_fields_); }
 		/// @return the value of the title block
-		QString autoPageNum() const { return(btb_auto_page_num_); }
+		QString autoPageNum() const { const TitleBlockProperties *s = stored(); return(s ? s->auto_page_num : btb_auto_page_num_); }
+			/// The title of the folio numbering this folio follows, nothing else changes
+		void setAutoPageNum(const QString &title);
 		/// @return the value of the total number of folios
-		int folioTotal() const { return(folio_total_);}
-	
+		int folioTotal() const {
+			int index, total; return(storedFolioNumber(&index, &total) ? total : folio_total_);}
+		/// @return this folio's 1-based position among the project's folios
+		int folioIndex() const {
+			int index, total; return(storedFolioNumber(&index, &total) ? index : folio_index_);}
+
 		// methods to get display options
 		/// @return true si le cartouche est affiche, false sinon
 		bool titleBlockIsDisplayed() const {
 			return(display_titleblock_); }
 		/// @return true si les entetes des colonnes sont affiches,
 		/// false sinon
-		bool columnsAreDisplayed() const { return(display_columns_); }
+		bool columnsAreDisplayed() const { const BorderProperties *s = storedBorder(); return(s ? s->display_columns : display_columns_); }
 		/// @return true si les entetes des lignes sont affiches,
 		/// false sinon
-		bool rowsAreDisplayed() const { return(display_rows_); }
+		bool rowsAreDisplayed() const { const BorderProperties *s = storedBorder(); return(s ? s->display_rows : display_rows_); }
 		/// @return true si la bordure est affichee, false sinon
 		bool borderIsDisplayed() const { return(display_border_); }
-		
+
+		ProjectOrigin::Mode origin() const;
+		void setOrigin(ProjectOrigin::Mode);
+		int columnAt(int) const;
+		int rowAt(int) const;
+		bool rowLettersSkipIAndO() const;
+		void setRowLettersSkipIAndO(bool);
+		void rowLettersChanged();
+		QString rowLabel(int) const;
+
 		// methods to set dimensions
 		void setColumnsCount(int);
 		void setRowsCount(int);
@@ -159,6 +196,7 @@ class BorderTitleBlock : public QObject
 		void setDiagramHeight(const qreal &);
 		
 		DiagramPosition convertPosition(const QPointF &);
+		QRectF cellRect(const QString &cell) const;
 		
 		// methods to set title block basic data
 		void setFolio(const QString &folio);
@@ -172,7 +210,9 @@ class BorderTitleBlock : public QObject
 		void borderToXml(QDomElement &);
 		void borderFromXml(const QDomElement &);
 		
-		TitleBlockProperties exportTitleBlock();
+		TitleBlockProperties exportTitleBlock() const;
+		TitleBlockProperties localTitleBlock() const;
+		void setOwnerFolio(Diagram *folio);
 		void importTitleBlock(const TitleBlockProperties &);
 		BorderProperties exportBorder();
 		void importBorder(const BorderProperties &);
@@ -180,6 +220,7 @@ class BorderTitleBlock : public QObject
 		const TitleBlockTemplate *titleBlockTemplate();
 		void setTitleBlockTemplate(const TitleBlockTemplate *);
 		QString titleBlockTemplateName() const;
+		Qt::Alignment titleBlockTemplateAlign() const;
 		
 	public slots:
 		void titleBlockTemplateChanged(const QString &);
@@ -195,6 +236,7 @@ class BorderTitleBlock : public QObject
 	
 	private:
 		void updateRectangles();
+		QPointF cellsTopLeft() const;
 		void updateDiagramContextForTitleBlock(
 				const DiagramContext & = DiagramContext());
 		QString incrementLetters(const QString &);
@@ -244,45 +286,64 @@ class BorderTitleBlock : public QObject
 		// titleblock basic data
 		QString btb_author_;        ///< titleblock author
 		QDate   btb_date_;          ///< titleblock date
+		TitleBlockProperties::DateManagement btb_useDate_ = TitleBlockProperties::UseDateValue; ///< how btb_date_ is read: as a value, or as "the current date"
 		QString btb_title_;         ///< titleblock title
 		QString btb_folio_;         ///< titleblock folio
 		QString btb_plant_;         ///< titleblock plant
 		QString btb_locmach_;       ///< titleblock locmach
+		QString btb_folio_group_;   ///< titleblock folio group
+		QString btb_folio_subgroup_; ///< titleblock folio sub-group
+		QString btb_higher_plant_;    ///< titleblock higher-level function (==)
+		QString btb_higher_location_; ///< titleblock higher-level location (++)
+		QString btb_document_kind_;  ///< titleblock document kind (IEC 61355)
 		QString btb_indexrev_;      ///< titleblock index rev
 		QString btb_final_folio_;   ///< titleblock final folio
 		QString btb_auto_page_num_; ///< titleblock auto page num
-		int folio_index_;           ///< titleblock index
-		int folio_total_;           ///< titleblock total
+		int folio_index_ = 0;       ///< titleblock index
+		int folio_total_ = 0;       ///< titleblock total
 		QString btb_filename_;      ///< titleblock filename
 		QString btb_version_;       ///< titleblock version
 		/// titleblock additional fields
 		DiagramContext additional_fields_;
-		Qt::Edge m_edge;              ///< titleblock edge
+		Qt::Edge m_edge = Qt::BottomEdge; ///< titleblock edge
 		QString m_next_folio_num;     ///< titleblock next folio num
 		QString m_previous_folio_num; ///< titleblock previous folio num
 	
 		// border dimensions (rows and columns)
 		// columns: number and dimensions
-		int columns_count_;           ///< columns count
-		qreal columns_width_;         ///< columns width
-		qreal columns_header_height_; ///< columns header height
+		int columns_count_ = 0;           ///< columns count
+		qreal columns_width_ = 0;         ///< columns width
+		qreal columns_header_height_ = 0; ///< columns header height
 	
 		// rows: number and dimensions
-		int rows_count_;          ///< rows count
-		qreal rows_height_;       ///< rows height
-		qreal rows_header_width_; ///< rows header width
+		int rows_count_ = 0;          ///< rows count
+		qreal rows_height_ = 0;       ///< rows height
+		qreal rows_header_width_ = 0; ///< rows header width
 	
 		// title block dimensions
-		qreal titleblock_height_;
+		qreal titleblock_height_ = 0;
 	
 		// rectangles used for drawing operations
 		QRectF diagram_rect_;
 	
-			// display options
-		bool display_titleblock_;
-		bool display_columns_;
-		bool display_rows_;
-		bool display_border_;
+		// display options. Initialised here because the constructor sets
+		// them through importBorder() and importTitleBlock(), whose setters
+		// compare the new value with the old one before storing it.
+		bool display_titleblock_ = false;
+		bool display_columns_ = false;
+		bool display_rows_ = false;
+		bool display_border_ = false;
+		ProjectOrigin::Mode m_origin = ProjectOrigin::Mode::TopLeft;
+		bool m_row_letters_skip_i_and_o = false;
 		TitleBlockTemplateRenderer *m_titleblock_template_renderer;
+		Diagram *m_owner_folio = nullptr;
+		TitleBlockProperties current() const;
+		const TitleBlockProperties *stored() const;
+		const BorderProperties *storedBorder() const;
+		bool storedFolioNumber(int *index, int *total) const;
+		projectDataBase *placedStore() const;
+		void storeTitleBlock();
+		void storeBorder();
+		void storeFolioNumber();
 };
 #endif

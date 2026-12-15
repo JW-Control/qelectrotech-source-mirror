@@ -18,7 +18,8 @@
 #ifndef CROSSREFITEM_H
 #define CROSSREFITEM_H
 
-#include "../properties/xrefproperties.h"
+#include <properties/elementdata.h>
+#include <properties/xrefproperties.h>
 
 #include <QGraphicsObject>
 #include <QMultiMap>
@@ -58,10 +59,23 @@ class CrossRefItem : public QGraphicsObject
 	private:
 		void init();
 		void setUpConnection();
+		void stackAtBottom();
+		static bool textsOverlap(const QList<QRectF> &a,
+								const QList<QRectF> &b);
 	
 	public:
 		enum { Type = UserType + 1009 };
 		int type() const override { return Type; }
+
+		/// Returns true when \a xrp asks the contact comb of \a elmt to show
+		/// every slave contact the master defines, even the ones no slave is
+		/// linked to yet. \a elmt must be a master element.
+		static bool showAllConfiguredSlaves(
+				const Element *elmt,
+				const XRefProperties &xrp);
+
+		static XRefProperties propertiesFor(const Element *elmt);
+		bool followsOwnPosition() const;
 
 		/**
 			@brief The CONTACTS enum
@@ -111,6 +125,9 @@ class CrossRefItem : public QGraphicsObject
 		void mouseDoubleClickEvent (
 				QGraphicsSceneMouseEvent * event ) override;
 		void hoverEnterEvent(QGraphicsSceneHoverEvent *event) override;
+		void mousePressEvent(QGraphicsSceneMouseEvent *event) override;
+		void mouseMoveEvent(QGraphicsSceneMouseEvent *event) override;
+		void mouseReleaseEvent(QGraphicsSceneMouseEvent *event) override;
 		void hoverMoveEvent(QGraphicsSceneHoverEvent *event) override;
 		void hoverLeaveEvent(QGraphicsSceneHoverEvent *event) override;
 
@@ -118,12 +135,21 @@ class CrossRefItem : public QGraphicsObject
 		void linkedChanged();
 		void buildHeaderContact(QPainter &painter, QPointF no_pos, QPointF nc_pos);
 		void setUpCrossBoundingRect(QPainter &painter);
+		void setGeometryRect(const QRectF &rect);
 		void drawAsCross(QPainter &painter);
 		void drawAsContacts(QPainter &painter);
 		void drawAsPlcTable(QPainter &painter);
-		QRectF drawContact(QPainter &painter, int flags, Element *elmt, int pole_index = 0);
+		bool mustDrawAllConfiguredSlaves() const;
+		QRectF drawLinkedSlaveContacts(QPainter &painter, Element *elmt);
+		QRectF drawContact(QPainter &painter,
+				   int flags,
+				   Element *elmt,
+				   int pole_index = 0,
+				   const QStringList &master_labels = QStringList());
 		void fillCrossRef(QPainter &painter);
 		void AddExtraInfo(QPainter &painter, const QString&);
+		void drawText(QPainter &painter, const QRectF &rect, int flags,
+					  const QString &text);
 		QList<Element *> NOElements() const;
 		QList<Element *> NCElements() const;
 
@@ -133,9 +159,13 @@ class CrossRefItem : public QGraphicsObject
 		QRectF m_bounding_rect;
 		QPainterPath m_shape_path;
 		XRefProperties m_properties;
+		ElementData::XRefDisplay m_display; //the master's own display
+		bool m_dragging = false;
+		QPointF m_drag_origin, m_drag_mouse;
 		int m_drawed_contacts;
 		bool m_update_map = false;
 		QMultiMap <Element *, QRectF> m_hovered_contacts_map;
+		QList <QRectF> m_text_rects; //rects of the drawn texts (local coords)
 		Element *m_hovered_contact = nullptr;
 		DynamicElementTextItem *m_text = nullptr;
 		ElementTextItemGroup *m_group = nullptr;

@@ -17,15 +17,16 @@
 */
 #include "terminaleditor.h"
 #include "ui_terminaleditor.h"
-#include "../../qeticons.h"
-#include "../../qet.h"
-#include "../graphicspart/partterminal.h"
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../../ui/alignmenttextdialog.h"
+#include <qeticons.h>
+#include <qet.h>
+#include <editor/graphicspart/partterminal.h>
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <ui/alignmenttextdialog.h>
+#include <utils/dialogplacement.h>
 
 #include <QColorDialog>
 #include <QFontDialog>
-#include "../elementscene.h"
+#include <editor/elementscene.h>
 #include "qetelementeditor.h"
 
 /**
@@ -72,6 +73,25 @@ TerminalEditor::~TerminalEditor()
  * Reimplemented from ElementItemEditor
  * Update the content of this widget
  */
+/**
+	@brief TerminalEditor::updateJunctionVisibility
+	The type and the potential group are terminal things: a junction passes
+	a potential through by definition, has no type of its own, and the box
+	which asks for a separation is not shown for it -- so those two rows
+	would offer something the symbol never reads (#1500).
+*/
+void TerminalEditor::updateJunctionVisibility()
+{
+	const bool junction = elementEditor()
+			&& elementEditor()->elementScene()
+			&& elementEditor()->elementScene()->elementData().m_type
+				   == ElementData::Junction;
+	ui->label_5->setVisible(!junction);
+	ui->m_type_cb->setVisible(!junction);
+	ui->label_potential->setVisible(!junction);
+	ui->m_potential_le->setVisible(!junction);
+}
+
 void TerminalEditor::updateForm()
 {
 	if (!m_part) {
@@ -79,11 +99,14 @@ void TerminalEditor::updateForm()
 	}
 	activeConnections(false);
 
+	updateJunctionVisibility();
+
 	ui->m_x_dsb->setValue(m_part->property("x").toReal());
 	ui->m_y_dsb->setValue(m_part->property("y").toReal());
 	ui->m_orientation_cb->setCurrentIndex(ui->m_orientation_cb->findData(m_part->property("orientation")));
 	ui->m_name_le->setText(m_part->terminalName());
 	ui->m_type_cb->setCurrentIndex(ui->m_type_cb->findData(m_part->terminalType()));
+	ui->m_potential_le->setText(m_part->potential());
 
 	ui->m_show_name_cb->setChecked(m_part->showName());
 	ui->m_label_x_dsb->setValue(m_part->labelPos().x());
@@ -174,17 +197,17 @@ CustomElementPart *TerminalEditor::currentPart() const
  */
 void TerminalEditor::init()
 {
-	ui->m_orientation_cb->addItem(QET::Icons::North, tr("Nord"),  Qet::North);
-	ui->m_orientation_cb->addItem(QET::Icons::East,  tr("Est"),   Qet::East);
-	ui->m_orientation_cb->addItem(QET::Icons::South, tr("Sud"),   Qet::South);
-	ui->m_orientation_cb->addItem(QET::Icons::West,  tr("Ouest"), Qet::West);
+	ui->m_orientation_cb->addItem(QET::Icons::North, tr("North"),  Qet::North);
+	ui->m_orientation_cb->addItem(QET::Icons::East,  tr("East"),   Qet::East);
+	ui->m_orientation_cb->addItem(QET::Icons::South, tr("South"),   Qet::South);
+	ui->m_orientation_cb->addItem(QET::Icons::West,  tr("West"), Qet::West);
 
-	ui->m_type_cb->addItem(tr("Générique"),         TerminalData::Generic);
-	ui->m_type_cb->addItem(tr("Bornier intérieur"), TerminalData::Inner);
-	ui->m_type_cb->addItem(tr("Bornier extérieur"), TerminalData::Outer);
+	ui->m_type_cb->addItem(tr("Generic"),         TerminalData::Generic);
+	ui->m_type_cb->addItem(tr("Indoor terminal block"), TerminalData::Inner);
+	ui->m_type_cb->addItem(tr("External terminal block"), TerminalData::Outer);
 	ui->m_type_cb->addItem(tr("NO (contact SW)"),   TerminalData::No);
 	ui->m_type_cb->addItem(tr("NC (contact SW)"),   TerminalData::Nc);
-	ui->m_type_cb->addItem(tr("Commun (contact SW)"), TerminalData::Common);
+	ui->m_type_cb->addItem(tr("Common (contact SW)"), TerminalData::Common);
 
 	ui->m_text_props_gb->setEnabled(false);
 
@@ -213,7 +236,7 @@ void TerminalEditor::posEdited()
 	if (m_part->pos() != new_pos)
 	{
 		auto undo = new QPropertyUndoCommand(m_part, "pos", m_part->property("pos"), new_pos);
-		undo->setText(tr("Déplacer une borne"));
+		undo->setText(tr("Move a terminal"));
 		undo->setAnimated(true, false);
 		undoStack().push(undo);
 	}
@@ -235,7 +258,7 @@ void TerminalEditor::orientationEdited()
 	if (m_part->orientation() != ori_)
 	{
 		auto undo = new QPropertyUndoCommand(m_part, "orientation", m_part->property("orientation"), ori_);
-		undo->setText(tr("Modifier l'orientation d'une borne"));
+		undo->setText(tr("Change the orientation of a terminal"));
 		undoStack().push(undo);
 	}
 
@@ -257,10 +280,28 @@ void TerminalEditor::nameEdited()
 	if (m_part->terminalName() != name_)
 	{
 		auto undo = new QPropertyUndoCommand(m_part, "terminal_name", m_part->property("terminal_name"), name_);
-		undo->setText(tr("Modifier le nom du terminal"));
+		undo->setText(tr("Change the terminal name"));
 		undoStack().push(undo);
 	}
 	m_locked=false;
+}
+
+void TerminalEditor::potentialEdited()
+{
+	if (m_locked) {
+		return;
+	}
+
+	m_locked = true;
+	QString potential_(ui->m_potential_le->text());
+
+	if (m_part->potential() != potential_)
+	{
+		auto undo = new QPropertyUndoCommand(m_part, "potential", m_part->property("potential"), potential_);
+		undo->setText(tr("Change the potential of a terminal"));
+		undoStack().push(undo);
+	}
+	m_locked = false;
 }
 
 /**
@@ -276,7 +317,7 @@ void TerminalEditor::typeEdited()
 	auto type = ui->m_type_cb->currentData();
 	if (type != m_part->terminalType()) {
 		auto undo = new QPropertyUndoCommand(m_part, "terminal_type", m_part->terminalType(), type);
-		undo->setText(tr("Modifier le type d'une borne"));
+		undo->setText(tr("Change the type of a terminal"));
 		undoStack().push(undo);
 	}
 	m_locked = false;
@@ -297,7 +338,7 @@ void TerminalEditor::showNameEdited()
 	bool show = ui->m_show_name_cb->isChecked();
 	if (m_part->showName() != show) {
 		auto undo = new QPropertyUndoCommand(m_part, "show_name", m_part->showName(), show);
-		undo->setText(tr("Afficher/cacher le nom du terminal"));
+		undo->setText(tr("Show/hide the terminal name"));
 		undoStack().push(undo);
 	}
 	ui->m_text_props_gb->setEnabled(show);
@@ -312,7 +353,7 @@ void TerminalEditor::labelPosEdited()
 	QPointF new_pos(ui->m_label_x_dsb->value(), ui->m_label_y_dsb->value());
 	if (m_part->labelPos() != new_pos) {
 		auto undo = new QPropertyUndoCommand(m_part, "label_pos", m_part->labelPos(), new_pos);
-		undo->setText(tr("Modifier la position du label"));
+		undo->setText(tr("Change the position of the label"));
 		undoStack().push(undo);
 	}
 	m_locked = false;
@@ -324,7 +365,8 @@ void TerminalEditor::labelFontClicked()
 	m_locked = true;
 
 	bool ok;
-	QFont font = QFontDialog::getFont(&ok, m_part->labelFont(), this);
+	QFont font = QFontDialog::getFont(&ok, m_part->labelFont(), this, QString(),
+									  QFontDialog::DontUseNativeDialog);
 	if (ok && font != m_part->labelFont()) {
 		ui->m_font_pb->setText(font.family());
 		ui->m_label_size_sb->blockSignals(true);
@@ -332,7 +374,7 @@ void TerminalEditor::labelFontClicked()
 		ui->m_label_size_sb->blockSignals(false);
 
 		auto undo = new QPropertyUndoCommand(m_part, "label_font", m_part->labelFont(), font);
-		undo->setText(tr("Modifier la police du label"));
+		undo->setText(tr("Change the label font"));
 		undoStack().push(undo);
 	}
 	m_locked = false;
@@ -347,7 +389,7 @@ void TerminalEditor::labelSizeEdited()
 	new_font.setPointSize(ui->m_label_size_sb->value());
 	if (m_part->labelFont() != new_font) {
 		auto undo = new QPropertyUndoCommand(m_part, "label_font", m_part->labelFont(), new_font);
-		undo->setText(tr("Modifier la taille de police du label"));
+		undo->setText(tr("Change the font size of the label"));
 		undoStack().push(undo);
 	}
 	m_locked = false;
@@ -361,7 +403,7 @@ void TerminalEditor::labelRotationEdited()
 	qreal rot = static_cast<qreal>(ui->m_label_rotation_sb->value());
 	if (!qFuzzyCompare(m_part->labelRotation(), rot)) {
 		auto undo = new QPropertyUndoCommand(m_part, "label_rotation", m_part->labelRotation(), rot);
-		undo->setText(tr("Modifier la rotation du label"));
+		undo->setText(tr("Change the rotation of the label"));
 		undoStack().push(undo);
 	}
 	m_locked = false;
@@ -369,23 +411,35 @@ void TerminalEditor::labelRotationEdited()
 
 void TerminalEditor::labelAlignClicked()
 {
-	Qt::Alignment align = m_part->labelHAlignment() | m_part->labelVAlignment();
-	AlignmentTextDialog dialog(align, this);
-	if (dialog.exec() == QDialog::Accepted) {
+	const Qt::Alignment old_h = m_part->labelHAlignment();
+	const Qt::Alignment old_v = m_part->labelVAlignment();
+	AlignmentTextDialog dialog(old_h | old_v, this);
+	DialogPlacement::placeBelow(&dialog, ui->m_align_pb);
+	// Each point picked shows at once. Closing the dialog makes the
+	// Undo steps, from where the label was to the end.
+	bool picked = false;
+	connect(&dialog, &AlignmentTextDialog::alignmentChanged, this,
+			[this, &picked](Qt::Alignment align) {
+		picked = true;
+		m_part->setLabelHAlignment(align & Qt::AlignHorizontal_Mask);
+		m_part->setLabelVAlignment(align & Qt::AlignVertical_Mask);
+	});
+	dialog.exec();
+	if (picked) {
 		Qt::Alignment new_align = dialog.alignment();
 		Qt::Alignment new_h = new_align & Qt::AlignHorizontal_Mask;
 		Qt::Alignment new_v = new_align & Qt::AlignVertical_Mask;
 
-		if (new_h != m_part->labelHAlignment()) {
+		if (new_h != old_h) {
 			auto undo = new QPropertyUndoCommand(m_part, "label_halignment",
-				QVariant::fromValue(m_part->labelHAlignment()), QVariant::fromValue(new_h));
-			undo->setText(tr("Modifier l'alignement du label"));
+				QVariant::fromValue(old_h), QVariant::fromValue(new_h));
+			undo->setText(tr("Change the alignment of the label"));
 			undoStack().push(undo);
 		}
-		if (new_v != m_part->labelVAlignment()) {
+		if (new_v != old_v) {
 			auto undo = new QPropertyUndoCommand(m_part, "label_valignment",
-				QVariant::fromValue(m_part->labelVAlignment()), QVariant::fromValue(new_v));
-			undo->setText(tr("Modifier l'alignement du label"));
+				QVariant::fromValue(old_v), QVariant::fromValue(new_v));
+			undo->setText(tr("Change the alignment of the label"));
 			undoStack().push(undo);
 		}
 	}
@@ -399,7 +453,7 @@ void TerminalEditor::labelFrameEdited()
 	bool frame = ui->m_label_frame_cb->isChecked();
 	if (m_part->labelFrame() != frame) {
 		auto undo = new QPropertyUndoCommand(m_part, "label_frame", m_part->labelFrame(), frame);
-		undo->setText(tr("Afficher/cacher le cadre du label"));
+		undo->setText(tr("Show/hide the label border"));
 		undoStack().push(undo);
 	}
 	m_locked = false;
@@ -411,17 +465,18 @@ void TerminalEditor::labelColorClicked()
 	m_locked = true;
 
 #ifdef BUILD_WITHOUT_KF
-	QColor new_color = QColorDialog::getColor(m_part->labelColor(), this);
+	QColor new_color = QColorDialog::getColor(m_part->labelColor(), this, QString(),
+											QColorDialog::DontUseNativeDialog);
 	if (new_color.isValid() && m_part->labelColor() != new_color) {
 		auto undo = new QPropertyUndoCommand(m_part, "label_color", m_part->labelColor(), new_color);
-		undo->setText(tr("Modifier la couleur du label"));
+		undo->setText(tr("Change the label colour"));
 		undoStack().push(undo);
 	}
 #else
 	QColor new_color = m_color_pb->color();
 	if (new_color.isValid() && m_part->labelColor() != new_color) {
 		auto undo = new QPropertyUndoCommand(m_part, "label_color", m_part->labelColor(), new_color);
-		undo->setText(tr("Modifier la couleur du label"));
+		undo->setText(tr("Change the label colour"));
 		undoStack().push(undo);
 	}
 #endif
@@ -457,6 +512,8 @@ void TerminalEditor::activeConnections(bool active)
 										this, &TerminalEditor::labelAlignClicked);
 		m_editor_connections << connect(ui->m_label_frame_cb, &QCheckBox::toggled,
 										this, &TerminalEditor::labelFrameEdited);
+		m_editor_connections << connect(ui->m_potential_le, &QLineEdit::editingFinished,
+								this, &TerminalEditor::potentialEdited);
 		m_editor_connections << connect(ui->m_use_master_label_cb, &QCheckBox::toggled,
 										this, &TerminalEditor::useMasterLabelEdited);
 		m_editor_connections << connect(ui->m_master_label_cb, QOverload<int>::of(&QComboBox::activated),
@@ -486,6 +543,7 @@ void TerminalEditor::activeChangeConnections(bool active)
 		m_change_connections << connect(m_part, &PartTerminal::labelVAlignmentChanged, this, &TerminalEditor::updateForm);
 		m_change_connections << connect(m_part, &PartTerminal::labelFrameChanged, this, &TerminalEditor::updateForm);
 		m_change_connections << connect(m_part, &PartTerminal::labelColorChanged, this, &TerminalEditor::updateForm);
+		m_change_connections << connect(m_part, &PartTerminal::potentialChanged, this, &TerminalEditor::updateForm);
 		m_change_connections << connect(m_part, &PartTerminal::useMasterLabelChanged, this, &TerminalEditor::updateForm);
 		m_change_connections << connect(m_part, &PartTerminal::masterLabelIndexChanged, this, &TerminalEditor::updateForm);
 	} else {
@@ -509,7 +567,7 @@ void TerminalEditor::useMasterLabelEdited()
 	if (m_part->useMasterLabel() != use) {
 		auto undo = new QPropertyUndoCommand(m_part, "use_master_label",
 			m_part->useMasterLabel(), use);
-		undo->setText(tr("Modifier l'étiquette du maître"));
+		undo->setText(tr("Edit the master label"));
 		undoStack().push(undo);
 	}
 
@@ -521,7 +579,7 @@ void TerminalEditor::useMasterLabelEdited()
 		if (m_part->terminalName() != t_label) {
 			auto undo = new QPropertyUndoCommand(m_part, "terminal_name",
 				m_part->terminalName(), t_label);
-			undo->setText(tr("Modifier le nom de la borne"));
+			undo->setText(tr("Change the name of the terminal"));
 			undoStack().push(undo);
 		}
 	} else {
@@ -529,7 +587,7 @@ void TerminalEditor::useMasterLabelEdited()
 		if (!m_part->terminalName().isEmpty()) {
 			auto undo = new QPropertyUndoCommand(m_part, "terminal_name",
 				m_part->terminalName(), QString());
-			undo->setText(tr("Modifier le nom de la borne"));
+			undo->setText(tr("Change the name of the terminal"));
 			undoStack().push(undo);
 		}
 		ui->m_name_le->clear();
@@ -548,7 +606,7 @@ void TerminalEditor::masterLabelIndexEdited()
 	if (m_part->masterLabelIndex() != idx) {
 		auto undo = new QPropertyUndoCommand(m_part, "master_label_index",
 			m_part->masterLabelIndex(), idx);
-		undo->setText(tr("Modifier l'index de l'étiquette du maître"));
+		undo->setText(tr("Change the master label index"));
 		undoStack().push(undo);
 	}
 
@@ -558,7 +616,7 @@ void TerminalEditor::masterLabelIndexEdited()
 		if (m_part->terminalName() != t_label) {
 			auto undo = new QPropertyUndoCommand(m_part, "terminal_name",
 				m_part->terminalName(), t_label);
-			undo->setText(tr("Modifier le nom de la borne"));
+			undo->setText(tr("Change the name of the terminal"));
 			undoStack().push(undo);
 		}
 	}
@@ -582,6 +640,7 @@ bool TerminalEditor::updateMasterLabelVisibility()
 
 void TerminalEditor::refreshMasterLabelVisibility()
 {
+	updateJunctionVisibility();
 	updateMasterLabelVisibility();
 	if (m_part) {
 		updateForm();

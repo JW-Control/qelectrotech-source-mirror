@@ -18,9 +18,11 @@
 #ifndef CONDUCTOR_PROPERTIES_H
 #define CONDUCTOR_PROPERTIES_H
 
+#include "conductordashpattern.h"
 #include "qet.h"
 #include <QColor>
 #include <QSettings>
+#include <QUuid>
 
 class QPainter;
 
@@ -38,6 +40,7 @@ class SingleLineProperties {
 	bool isPen() const;
 	void draw(QPainter *, QET::ConductorSegmentType, const QRectF &);
 	void toXml(QDomElement &) const;
+	QList<QPair<QString, QString>> attributes() const;
 	void fromXml(QDomElement &);
 	void toSettings(QSettings &, const QString & = QString()) const;
 	void fromSettings(QSettings &, const QString & = QString());
@@ -95,7 +98,23 @@ class ConductorProperties
 		m_wire_section,
 		m_formula,
 		m_bus,
-		m_cable;
+		m_cable,
+			/// Name of the project potential type (L, N, PE...) this
+			/// conductor's potential has, empty when it has none. Drawn
+			/// from the project's PotentialTypes when that is turned on.
+		m_potential_type;
+
+			/// The kind of wire this conductor is made of (H05V-K,
+			/// H07V-K ...), free text, empty when none is set
+		QString m_conductor_type;
+
+			/// The cable of the project this conductor is a core of, null
+			/// when it belongs to no cable. The text shown in m_cable is
+			/// generated from the cable and never typed in: this reference
+			/// plus the slot below is all it takes to work it out again.
+		QUuid m_cable_uuid;
+			/// Which core of that cable this conductor shows, -1 when none
+		int m_cable_slot = -1;
 
 		int
 		text_size,
@@ -111,21 +130,77 @@ class ConductorProperties
 		m_one_text_per_folio,
 		m_bicolor = false;
 
+			/// A slanted stroke across the conductor with its colour
+			/// and section beside it (ConductorDefinitionMark), and where
+			/// it stands, as a share of the conductor's length from its
+			/// start (0 to 1), so it keeps its place when the conductor
+			/// gets longer or shorter; -1 is the middle of its longest
+			/// stretch
+		bool m_definition_mark = false;
+		qreal m_definition_mark_at = -1;
+			/// The stroke stands in for the conductor's own text
+		bool m_definition_mark_hides_text = false;
+			/// The conductor's text is also written at each end, along
+			/// the wire (ConductorEndLabels)
+		bool m_end_labels = false;
+
+			/// True when an edit made on the whole potential must leave
+			/// this conductor alone (@see ConductorPropertiesDialog).
+			/// It is a property of this conductor only and no edit copies
+			/// it over: applyChanges(), applyNodePropertiesChange() and
+			/// applyTensionProtocolChange() all leave it as it is, so
+			/// the block never spreads to the other conductors of the
+			/// potential. False for every conductor not marked so, which
+			/// is how a project made before this existed reads back.
+		bool m_block_global_overwrite = false;
+
 		Qt::Alignment
 		m_horizontal_alignment = Qt::AlignBottom,
 		m_vertical_alignment = Qt::AlignRight;
 
 		Qt::PenStyle style;
+			/// Lengths of the dashes, used only when enabled
+		ConductorDashPattern m_dash_pattern;
 
 		SingleLineProperties singleLineProperties;
 
 		// methods
 		void toXml(QDomElement &) const;
+		QList<QPair<QString, QString>> attributes() const;
 		void fromXml(QDomElement &);
 		void toSettings(QSettings &, const QString & = QString()) const;
 		void fromSettings(QSettings &, const QString & = QString());
 		static QString typeToString(ConductorType);
 		void applyForEqualAttributes(QList<ConductorProperties> list);
+		bool followDrawingStandard(bool iec);
+		void applyChanges(const ConductorProperties &before,
+				  const ConductorProperties &after);
+		void applyTensionProtocolChange(const ConductorProperties &before,
+					      const ConductorProperties &after);
+		void applyNodePropertiesChange(const ConductorProperties &before,
+					      const ConductorProperties &after);
+		void applyAgreedNodeProperties(const QList<ConductorProperties> &list);
+
+			/**
+				@brief sameValuesAs
+				Whether @p other holds every field this does, the block
+				of a global overwrite excepted. The comparisons that ask
+				whether the wires of a potential all hold the same
+				properties must not be answered by that block, which
+				marks one wire and never travels
+				(@see m_block_global_overwrite).
+				@param other : the properties to compare with
+			*/
+		bool sameValuesAs(const ConductorProperties &other) const;
+
+			/**
+				@brief withoutBlock
+				@return these properties without the block of a global
+				overwrite: what a conductor being created takes from an
+				existing potential, so the new conductor is never born
+				blocking (@see m_block_global_overwrite)
+			*/
+		ConductorProperties withoutBlock() const;
 
 		static ConductorProperties defaultProperties();
 

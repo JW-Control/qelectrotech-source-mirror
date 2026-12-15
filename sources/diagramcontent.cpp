@@ -18,6 +18,7 @@
 #include "diagramcontent.h"
 
 #include "diagram.h"
+#include "itemgroups.h"
 #include "qetgraphicsitem/ViewItem/qetgraphicstableitem.h"
 #include "qetgraphicsitem/conductor.h"
 #include "qetgraphicsitem/conductortextitem.h"
@@ -27,6 +28,8 @@
 #include "qetgraphicsitem/elementtextitemgroup.h"
 #include "qetgraphicsitem/independenttextitem.h"
 #include "qetgraphicsitem/qetshapeitem.h"
+#include "qetgraphicsitem/dimensionitem.h"
+#include "qetgraphicsitem/structureboxitem.h"
 #include "qetgraphicsitem/terminal.h"
 #include "TerminalStrip/GraphicsItem/terminalstripitem.h"
 
@@ -78,17 +81,17 @@ DiagramContent::DiagramContent(Diagram *diagram, bool selected) :
 					m_other_conductors << c;
 				}
 
-				if (m_potential_conductors.isEmpty()) {
-					m_potential_conductors << c;
-				} else {
-					if (!potentialIsManaged(c->relatedPotentialConductors(true).values())) {
-						m_potential_conductors << c;
-					}
-				}
+				m_potential_candidates << c;
 				break;
 			}
 			case DiagramImageItem::Type:       { m_images        << qgraphicsitem_cast<DiagramImageItem *>(item);       break;}
 			case QetShapeItem::Type:           { m_shapes        << qgraphicsitem_cast<QetShapeItem *>(item);           break;}
+			case DimensionItem::Type:          { m_dimensions    << qgraphicsitem_cast<DimensionItem *>(item);          break;}
+				//StructureBoxItem is a QetShapeItem subclass but reports its own
+				//type(), so it needs its own case here -- otherwise it falls
+				//through into no bucket and becomes impossible to cut, copy,
+				//paste or delete.
+			case StructureBoxItem::Type:       { m_shapes        << static_cast<QetShapeItem *>(item);                break;}
 			case DynamicElementTextItem::Type: { m_element_texts << qgraphicsitem_cast<DynamicElementTextItem *>(item); break;}
 			case QGraphicsItemGroup::Type: {
 				if (auto *group = dynamic_cast<ElementTextItemGroup *>(item)) {
@@ -208,6 +211,8 @@ bool DiagramContent::hasDeletableItems() const
 			|| qgi->type() == Conductor::Type
 			|| qgi->type() == IndependentTextItem::Type
 			|| qgi->type() == QetShapeItem::Type
+			|| qgi->type() == DimensionItem::Type
+			|| qgi->type() == StructureBoxItem::Type
 			|| qgi->type() == DiagramImageItem::Type
 			|| qgi->type() == DynamicElementTextItem::Type
 			|| qgi->type() == QetGraphicsTableItem::Type
@@ -228,6 +233,7 @@ bool DiagramContent::hasCopiableItems() const
 {
 	if(!m_images.isEmpty())      return true;
 	if(!m_shapes.isEmpty())      return true;
+	if(!m_dimensions.isEmpty())  return true;
 	if(!m_elements.isEmpty())    return true;
 	if(!m_text_fields.isEmpty()) return true;
 	
@@ -244,6 +250,7 @@ void DiagramContent::clear()
 	m_text_fields.clear();
 	m_images.clear();
 	m_shapes.clear();
+	m_dimensions.clear();
 	m_conductors_to_update.clear();
 	m_conductors_to_move.clear();
 	m_other_conductors.clear();
@@ -261,7 +268,7 @@ void DiagramContent::clear()
 */
 int DiagramContent::removeNonMovableItems()
 {
-	int count_ = 0;
+	int count_ = removePinnedGroups();
 	
 	const QList<Element *> elements_set = m_elements;
 	for(Element *elmt : elements_set) {
@@ -287,7 +294,61 @@ int DiagramContent::removeNonMovableItems()
 		}
 	}
 
+	const QSet<DimensionItem *> dimensions_set = m_dimensions;
+	for(DimensionItem *dim : dimensions_set) {
+		if (!dim->isMovable()) {
+			m_dimensions.remove(dim);
+			++count_;
+		}
+	}
+
+		//A wire whose two ends no longer both move is redrawn, not moved,
+		//or its text would be carried off with the end that still moves
+	const QList<Conductor *> conductors_to_move = m_conductors_to_move;
+	for (Conductor *conductor : conductors_to_move) {
+		if (!m_elements.contains(conductor->terminal1->parentElement()) ||
+			!m_elements.contains(conductor->terminal2->parentElement())) {
+			m_conductors_to_move.removeAll(conductor);
+			if (!m_conductors_to_update.contains(conductor))
+				m_conductors_to_update << conductor;
+		}
+	}
+
 	return count_;
+}
+
+/**
+	@brief DiagramContent::removePinnedGroups
+	A group (#1070) with a locked member does not move at all: moving the
+	rest would pull the group apart around the member that stays (#1146).
+	Only a locked member that is in this content pins its group.
+	Called first by removeNonMovableItems(), while the locked items are
+	still here to be found.
+	@return the number of removed items
+*/
+int DiagramContent::removePinnedGroups()
+{
+	QSet<QUuid> pinned;
+	for (Element *elmt : std::as_const(m_elements))
+		if (!elmt->isMovable())
+			pinned << ItemGroups::groupOf(elmt);
+	for (DiagramImageItem *img : std::as_const(m_images))
+		if (!img->isMovable())
+			pinned << ItemGroups::groupOf(img);
+	for (QetShapeItem *shape : std::as_const(m_shapes))
+		if (!shape->isMovable())
+			pinned << ItemGroups::groupOf(shape);
+	pinned.remove(QUuid());
+	if (pinned.isEmpty())
+		return 0;
+
+	auto isPinned = [&pinned](const QGraphicsItem *item) {
+		return pinned.contains(ItemGroups::groupOf(item));
+	};
+	return int(m_elements.removeIf(isPinned)
+			 + m_images.removeIf(isPinned)
+			 + m_shapes.removeIf(isPinned)
+			 + m_text_fields.removeIf(isPinned));
 }
 
 DiagramContent &DiagramContent::operator+=(const DiagramContent &other)
@@ -307,6 +368,10 @@ DiagramContent &DiagramContent::operator+=(const DiagramContent &other)
 	for(QetShapeItem *qsi : other.m_shapes)
 		if(!m_shapes.contains(qsi))
 			m_shapes << qsi;
+
+	for(DimensionItem *di : other.m_dimensions)
+		if(!m_dimensions.contains(di))
+			m_dimensions << di;
 	
 	for(Conductor *c : other.m_conductors_to_update)
 		if(!m_conductors_to_update.contains(c))
@@ -332,12 +397,14 @@ DiagramContent &DiagramContent::operator+=(const DiagramContent &other)
 		if(!m_selected_items.contains(qgi))
 			m_selected_items << qgi;
 	
-	for (Conductor *c : other.m_potential_conductors)
+	QList<Conductor *> potentials = potentialConductors();
+	for (Conductor *c : other.potentialConductors())
 	{
 	        QList<Conductor *> c_list = c->relatedPotentialConductors(true).values();
 		c_list << c;
 		if (!potentialIsManaged(c_list)) {
-			m_potential_conductors << c;
+			potentials << c;
+			m_potential_conductors = potentials;
 		}
 	}
 
@@ -355,15 +422,38 @@ DiagramContent &DiagramContent::operator+=(const DiagramContent &other)
 */
 bool DiagramContent::potentialIsManaged(QList<Conductor *> conductors)
 {
+	const QList<Conductor *> potentials = potentialConductors();
 	bool b = false;
 	
 	for (Conductor *c : conductors)
 	{
-		if (m_potential_conductors.contains(c))
+		if (potentials.contains(c))
 			b = true;
 	}
 	
 	return b;
+}
+
+/**
+	@brief DiagramContent::potentialConductors
+	@return one wire of each potential of the wires of this content, worked
+	out the first time it is asked (see m_potential_conductors)
+*/
+QList<Conductor *> DiagramContent::potentialConductors() const
+{
+	if (!m_potential_conductors) {
+		QList<Conductor *> potentials;
+		for (Conductor *c : m_potential_candidates) {
+			bool managed = false;
+			if (!potentials.isEmpty())
+				for (Conductor *related : c->relatedPotentialConductors(true))
+					if (potentials.contains(related)) { managed = true; break; }
+			if (!managed)
+				potentials << c;
+		}
+		m_potential_conductors = potentials;
+	}
+	return *m_potential_conductors;
 }
 
 /**
@@ -400,6 +490,7 @@ QList<QGraphicsItem *> DiagramContent::items(int filter) const
 	if (filter & TextGroup)			for(auto qgi : m_texts_groups)  items_list << qgi;
 	if (filter & Tables)            for(auto qgi : m_tables)        items_list << qgi;
 	if (filter & TerminalStrip)     for(const auto qgi : std::as_const(m_terminal_strip)) items_list << qgi;
+	if (filter & Dimensions)        for(const auto qgi : std::as_const(m_dimensions))     items_list << qgi;
 
 	if (filter & SelectedOnly) {
 		for(const auto &qgi : std::as_const(items_list)) {
@@ -429,6 +520,7 @@ int DiagramContent::count(int filter) const
 		if (filter & TextGroup)          for(auto etig      : m_texts_groups)         { if (etig      -> isSelected()) ++ count; }
 		if (filter & Tables)             for(auto table     : m_tables)               { if (table     -> isSelected()) ++ count;  }
 		if (filter & TerminalStrip)      for(const auto &strip : std::as_const(m_terminal_strip)) {if (strip->isSelected()) ++ count;}
+		if (filter & Dimensions)         for(const auto &dim   : std::as_const(m_dimensions))     {if (dim->isSelected())   ++ count;}
 	}
 	else {
 		if (filter & Elements)           count += m_elements.count();
@@ -442,6 +534,7 @@ int DiagramContent::count(int filter) const
 		if (filter & TextGroup)			 count += m_texts_groups.count();
 		if (filter & Tables)             count += m_tables.count();
 		if (filter & TerminalStrip)      count += m_terminal_strip.count();
+		if (filter & Dimensions)         count += m_dimensions.count();
 	}
 	return(count);
 }

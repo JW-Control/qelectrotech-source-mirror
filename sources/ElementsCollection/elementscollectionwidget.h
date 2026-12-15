@@ -43,6 +43,24 @@ class ElementsTreeView;
 	and all action needed to use this widget.
 	This is the element collection widget used in the diagram editor.
 */
+class QListView;
+class QStandardItemModel;
+
+/**
+	@brief One ranked hit from a collection search.
+	Carries everything a result row needs, so a list that is not backed by
+	the collection model can show it.
+*/
+struct ElementSearchHit
+{
+	QString path;    ///< collection path, enough to build an ElementsLocation
+	QString name;    ///< display name
+	QString folder;  ///< where it lives, for telling similar names apart
+	QIcon icon;
+};
+
+class MacroPackageTree;
+
 class ElementsCollectionWidget : public QWidget
 {
 	Q_OBJECT
@@ -56,6 +74,10 @@ class ElementsCollectionWidget : public QWidget
 		void removeProject (QETProject *project);
 		void highlightUnusedElement();
 		void setCurrentLocation(const ElementsLocation &location);
+		ElementsLocation currentElementLocation();
+		void addTemplate(const ElementsLocation &location);
+		QVector<ElementSearchHit> rankedSearch(const QString &text,
+						 const QModelIndex &within = QModelIndex());
 
 	protected:
 		void leaveEvent(QEvent *event) override;
@@ -77,6 +99,7 @@ class ElementsCollectionWidget : public QWidget
 		void showThisDir();
 		void resetShowThisDir();
 		void dirProperties();
+		void exportList();
 		void search();
 		void hideCollection(bool hide = true);
 		void hideItem(bool hide, const QModelIndex &index = QModelIndex(), bool recursive = true);
@@ -85,10 +108,29 @@ class ElementsCollectionWidget : public QWidget
 
 	public slots:
 		void reload();
+		void updatePackageTab();
+		void showCollectionFolder(const QString &folder);
 		void loadingFinished();
+		void insertCurrentElement();
+		void editLocation(const ElementsLocation &location);
+
+	signals:
+		/**
+			Emitted when the user asks for an element to be placed on the
+			current folio. Whoever hosts this widget decides which view
+			receives it -- the dock is inside a diagram editor, but the
+			picker popup is not, so the widget must not reach for an
+			ancestor editor itself.
+		*/
+		void insertElementRequested(const ElementsLocation &location);
 
 	private:
 		void locationWasSaved(const ElementsLocation& location);
+		void activateIndex(const QModelIndex &index);
+		void showFlatResults(const QVector<ElementSearchHit> &hits);
+		void clearFlatResults();
+		static int rankMatch(const QString &needle, const QString &name,
+				     const QString &haystack);
 
 
 	private:
@@ -100,6 +142,12 @@ class ElementsCollectionWidget : public QWidget
 		ElementsTreeView *m_tree_view;
 		ElementsTreeView *m_macros_tree_view = nullptr;
 		QTabWidget *m_tab_widget = nullptr;
+		MacroPackageTree *m_package_tree = nullptr;
+			/// folder to show once the collection is read again
+		QString m_folder_after_loading;
+			/// Flat ranked results, shown in place of the tree while searching
+		QListView *m_search_results = nullptr;
+		QStandardItemModel *m_search_model = nullptr;
 		QVBoxLayout *m_main_vlayout;
 		QMenu *m_context_menu;
 		QModelIndex m_index_at_context_menu;
@@ -117,7 +165,8 @@ class ElementsCollectionWidget : public QWidget
 				*m_import_edz,
 				*m_show_this_dir,
 				*m_show_all_dir,
-				*m_dir_propertie;
+				*m_dir_propertie,
+				*m_export_list = nullptr;
 
 		bool m_first_show = true;
 		QList<QETProject *> m_waiting_project;

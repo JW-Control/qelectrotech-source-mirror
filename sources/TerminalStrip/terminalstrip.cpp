@@ -1,4 +1,4 @@
-﻿/*
+/*
 	Copyright 2006-2026 The QElectroTech Team
 	This file is part of QElectroTech.
 
@@ -16,15 +16,17 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "terminalstrip.h"
-#include "../qetproject.h"
-#include "../qetgraphicsitem/element.h"
-#include "../qetgraphicsitem/terminalelement.h"
-#include "../elementprovider.h"
-#include "../qetxml.h"
-#include "../autoNum/assignvariables.h"
+#include <qetproject.h>
+#include <qetgraphicsitem/element.h>
+#include <qetgraphicsitem/terminalelement.h>
+#include <elementprovider.h>
+#include <qetxml.h>
+#include <autoNum/assignvariables.h>
 #include "physicalterminal.h"
 #include "realterminal.h"
 #include "terminalstripbridge.h"
+#include <bridge/bridge.h>
+#include <limits>
 
 using shared_real_terminal     = QSharedPointer<RealTerminal>;
 using shared_physical_terminal = QSharedPointer<PhysicalTerminal>;
@@ -56,22 +58,44 @@ TerminalStrip::TerminalStrip(const QString &installation, const QString &locatio
 
 void TerminalStrip::setInstallation(const QString &installation) {
 	m_data.m_installation = installation;
+	emit dataChanged();
 }
 
 void TerminalStrip::setLocation(const QString &location) {
 	m_data.m_location = location;
+	emit dataChanged();
 }
 
 void TerminalStrip::setName(const QString &name) {
+	if (name == m_data.m_name)
+		return;
 	m_data.m_name = name;
+		//The strip's label at its first terminal reads the name
+	emit dataChanged();
 }
 
 void TerminalStrip::setComment(const QString &comment) {
 	m_data.m_comment = comment;
+	emit dataChanged();
 }
 
 void TerminalStrip::setDescription(const QString &description) {
 	m_data.m_description = description;
+	emit dataChanged();
+}
+
+void TerminalStrip::setKind(TerminalStripData::Kind kind) {
+	if (kind == m_data.m_kind)
+		return;
+	m_data.m_kind = kind;
+	emit dataChanged();
+}
+
+void TerminalStrip::setDeviceType(const QString &name) {
+	if (name == m_data.m_device_type)
+		return;
+	m_data.m_device_type = name;
+	emit dataChanged();
 }
 
 /**
@@ -100,6 +124,17 @@ TerminalStripData TerminalStrip::data() const {
  */
 void TerminalStrip::setData(const TerminalStripData &data) {
 	m_data = data;
+	emit dataChanged();
+}
+
+/**
+ * @brief TerminalStrip::terminalDataChanged
+ * Called when the data of the element of one of the terminals of this strip
+ * is changed (Element::setElementData(), Element::setElementInformations()) :
+ * the items which draw this strip on the folios are redrawn.
+ */
+void TerminalStrip::terminalDataChanged() {
+	emit dataChanged();
 }
 
 bool TerminalStrip::addTerminal(QSharedPointer<RealTerminal> real_t)
@@ -259,6 +294,9 @@ bool TerminalStrip::addTerminal(Element *terminal)
 		//Create a new single level physical terminal
 	auto raw_phy_ptr = new PhysicalTerminal(this, QVector<QSharedPointer<RealTerminal>>{casted_->realTerminal()});
 	m_physical_terminals.append(raw_phy_ptr->sharedRef());
+		//Like every other way of adding a terminal: what watches the
+		//strip (the project database) hears of it
+	emit orderChanged();
 
 	return true;
 }
@@ -377,6 +415,60 @@ void TerminalStrip::removeTerminals(QVector<QSharedPointer<PhysicalTerminal> > p
 	}
 
 	if (removed_) {
+		emit orderChanged();
+	}
+}
+
+/**
+ * @brief TerminalStrip::insertSpareTerminals
+ * Insert in this strip, at position @a pos, one physical terminal
+ * for each spare terminal of @a spare_terminals.
+ * @param pos : position of the first inserted terminal,
+ * out of range (-1...) to add the terminals at the end of the strip.
+ * @param spare_terminals : spare terminals not owned by a strip
+ * (RealTerminal::createSpare())
+ * @return the inserted physical terminals
+ */
+QVector<QSharedPointer<PhysicalTerminal>> TerminalStrip::insertSpareTerminals(int pos, const QVector<QSharedPointer<RealTerminal>> &spare_terminals)
+{
+	QVector<QSharedPointer<PhysicalTerminal>> phy_vector;
+	for (const auto &real_t : spare_terminals)
+	{
+		if (real_t && real_t->isSpare() && !real_t->parentStrip()) {
+			auto raw_phy_ptr = new PhysicalTerminal(nullptr, QVector<QSharedPointer<RealTerminal>>{real_t});
+			phy_vector.append(raw_phy_ptr->sharedRef());
+		}
+	}
+	insertTerminals(pos, phy_vector);
+	return phy_vector;
+}
+
+/**
+ * @brief TerminalStrip::insertTerminals
+ * Insert @a phy_t_vector in this strip at position @a pos, in this order.
+ * The physical terminals already owned by a strip are ignored.
+ * @param pos : position of the first inserted terminal,
+ * out of range (-1...) to add the terminals at the end of the strip.
+ * @param phy_t_vector
+ */
+void TerminalStrip::insertTerminals(int pos, const QVector<QSharedPointer<PhysicalTerminal>> &phy_t_vector)
+{
+	if (pos < 0 || pos > m_physical_terminals.size()) {
+		pos = m_physical_terminals.size();
+	}
+
+	bool added_{false};
+	for (const auto &phy_t : phy_t_vector)
+	{
+		if (!phy_t || phy_t->terminalStrip()) {
+			continue;
+		}
+		m_physical_terminals.insert(pos++, phy_t);
+		phy_t->setParentStrip(this);
+		added_ = true;
+	}
+
+	if (added_) {
 		emit orderChanged();
 	}
 }
@@ -600,9 +692,13 @@ bool TerminalStrip::setLevel(const QSharedPointer<RealTerminal> &real_terminal, 
 	{
 		if (auto physical_terminal = real_terminal->physicalTerminal())
 		{
-			if (physical_terminal->realTerminals().size() > 1 &&
-				physical_terminal->setLevelOf(real_terminal, level))
+			if (physical_terminal)
 			{
+					//The stage of the terminal is the number the user gave
+					//it (@sa RealTerminal::stage): the stages of a block
+					//stay in their order, foot first
+				real_terminal->setStage(level);
+				physical_terminal->sortByStage();
 				emit orderChanged();
 				return true;
 			}
@@ -634,7 +730,7 @@ bool TerminalStrip::isBridgeable(const QVector<QSharedPointer<RealTerminal>> &re
 	}
 
 		// Get the level of the first terminal
-	const int level_ = first_real_terminal->level();
+	const int level_ = first_real_terminal->stage();
 
 		// Get the physical terminal and pos
 	auto first_physical_terminal = first_real_terminal->physicalTerminal();
@@ -655,7 +751,7 @@ bool TerminalStrip::isBridgeable(const QVector<QSharedPointer<RealTerminal>> &re
 		}
 
 			// at the same level
-		if (level_ != real_terminal->level()) {
+		if (level_ != real_terminal->stage()) {
 			return false;
 		}
 
@@ -730,6 +826,7 @@ bool TerminalStrip::setBridge(const QVector<QSharedPointer<RealTerminal>> &real_
 	{
 		auto br_ = new TerminalStripBridge(this);
 		bridge = br_->sharedRef();
+		bridge->setTrack(freeTrackFor(real_terminals));
 		m_bridge.append(bridge);
 	}
 
@@ -799,6 +896,11 @@ bool TerminalStrip::canUnBridge(const QVector<QSharedPointer<RealTerminal> > &re
 	const auto compar_bridge = isBridged(real_terminals.first());
 	if (compar_bridge)
 	{
+			//A bridge the drawing brought here belongs to the drawing:
+			//it is changed there or not at all
+		if (compar_bridge->automatic()) {
+			return false;
+		}
 		QMap<int, QSharedPointer<RealTerminal>> sorted_terminal;
 
 			//Check if all terminals are bridged and if it's the same bridge.
@@ -844,6 +946,285 @@ bool TerminalStrip::canUnBridge(const QVector<QSharedPointer<RealTerminal> > &re
 	}
 
 	return false;
+}
+
+namespace {
+struct BridgeSpan
+{
+	int first = std::numeric_limits<int>::max();
+	int last = -1;
+	void include(int pos) {
+		first = qMin(first, pos);
+		last = qMax(last, pos);
+	}
+	bool overlaps(int from, int to) const { return last >= from && first <= to; }
+};
+
+BridgeSpan spanOf(const QVector<QSharedPointer<RealTerminal>> &members)
+{
+	BridgeSpan span;
+	for (const auto &t : members)
+		if (t && t->physicalTerminal()) span.include(t->physicalTerminal()->pos());
+	return span;
+}
+}
+
+QSet<int> TerminalStrip::reservedBridgeTracks(int first, int last) const
+{
+	QSet<int> tracks;
+	bool hasFixedTrack = false;
+	for (const auto &bar : m_bridge) {
+		if (!bar || !spanOf(bar->realTerminals()).overlaps(first, last)) continue;
+		tracks.insert(bar->track());
+		hasFixedTrack |= bar->m_fixed_track;
+	}
+	// Older strip bars were positioned independently of the drawing.
+	return hasFixedTrack ? tracks : QSet<int>{};
+}
+
+int TerminalStrip::freeTrackFor(const QVector<QSharedPointer<RealTerminal>> &members) const
+{
+	const auto span = spanOf(members);
+	QList<int> tracks{1, 2, 3, 4};
+	for (const auto &bar : m_bridge) {
+		if (bar && spanOf(bar->realTerminals()).overlaps(span.first, span.last))
+			tracks.removeOne(bar->track());
+	}
+	return tracks.value(0, 1);
+}
+
+QList<int> TerminalStrip::availableBridgeTracks(const QVector<QSharedPointer<RealTerminal>> &members,
+		const QSharedPointer<TerminalStripBridge> &ignore) const
+{
+	if (members.isEmpty() || !members.first()) return {};
+	const int level = members.first()->stage();
+	QSet<int> positions;
+	for (const auto &t : members) {
+		if (!t || t->parentStrip() != this || !t->physicalTerminal() || t->stage() != level)
+			return {};
+		const int pos = t->physicalTerminal()->pos();
+		if (pos < 0 || positions.contains(pos)) return {};
+		positions.insert(pos);
+	}
+	const auto bounds = std::minmax_element(positions.cbegin(), positions.cend());
+	QList<int> available{1, 2, 3, 4};
+	for (const auto &bar : m_bridge) {
+		if (bar && bar != ignore && spanOf(bar->realTerminals()).overlaps(*bounds.first, *bounds.second))
+			available.removeOne(bar->track());
+	}
+	// A drawing may have changed since the strip was last sorted.
+	// Compare element identities, including bridges not yet projected onto the strip.
+	if ((!ignore || ignore->m_fixed_track) && m_project && !m_project->bridges().isEmpty()) {
+		QHash<QUuid, int> byElement;
+		for (const auto &t : realTerminals())
+			byElement.insert(t->elementUuid(), t->physicalTerminal()->pos());
+		for (auto *drawn : m_project->bridges()) {
+			BridgeSpan span;
+			for (const auto &landing : drawn->terminals()) {
+				const auto pos = byElement.constFind(landing.element);
+				if (pos == byElement.cend()) continue;
+				span.include(pos.value());
+			}
+			if (span.overlaps(*bounds.first, *bounds.second)) available.removeOne(drawn->column());
+		}
+	}
+	return available;
+}
+
+bool TerminalStrip::canSetBridgeMembers(const QSharedPointer<TerminalStripBridge> &bar,
+		const QVector<QSharedPointer<RealTerminal>> &members) const
+{
+	return bar && m_bridge.contains(bar) && !bar->automatic() && members.size() >= 2
+			&& !bar->realTerminals().isEmpty() && members.first()
+			&& members.first()->stage() == bar->realTerminals().first()->stage()
+			&& availableBridgeTracks(members, bar).contains(bar->track());
+}
+
+QSharedPointer<TerminalStripBridge> TerminalStrip::createIndependentBridge(
+		const QVector<QSharedPointer<RealTerminal>> &members, int track, const QColor &color)
+{
+	if (members.size() < 2 || !color.isValid() || !availableBridgeTracks(members).contains(track))
+		return {};
+	auto bar = (new TerminalStripBridge(this))->sharedRef();
+	bar->m_real_terminals = members;
+	bar->m_fixed_track = true;
+	bar->setTrack(track);
+	bar->m_color = color;
+	restoreIndependentBridge(bar);
+	return bar;
+}
+
+void TerminalStrip::restoreIndependentBridge(const QSharedPointer<TerminalStripBridge> &bar)
+{
+	m_bridge.append(bar);
+	emit bridgeChanged();
+}
+
+void TerminalStrip::removeIndependentBridge(const QSharedPointer<TerminalStripBridge> &bar)
+{
+	if (m_bridge.removeOne(bar)) emit bridgeChanged();
+}
+
+/**
+ * @brief TerminalStrip::removeBridge
+ * @param bridge
+ */
+void TerminalStrip::removeBridge(const QSharedPointer<TerminalStripBridge> &bridge)
+{
+	removeIndependentBridge(bridge);
+}
+
+/**
+ * @brief TerminalStrip::restoreBridge
+ * @param bridge
+ */
+void TerminalStrip::restoreBridge(const QSharedPointer<TerminalStripBridge> &bridge)
+{
+	restoreIndependentBridge(bridge);
+}
+
+void TerminalStrip::setBridgeMembers(const QSharedPointer<TerminalStripBridge> &bar,
+									 const QVector<QSharedPointer<RealTerminal>> &members)
+{
+	// Undo also restores an older layout if it already had a track conflict.
+	if (!bar || !m_bridge.contains(bar) || bar->automatic()) return;
+	bar->m_real_terminals = members;
+	emit bridgeChanged();
+}
+
+/**
+ * @brief TerminalStrip::bridgesOf
+ * @param real_terminal
+ * @return every bridge this terminal sits in: several bars may lie
+ * across the same terminal, one per groove of the rail
+ */
+QVector<QSharedPointer<TerminalStripBridge>> TerminalStrip::bridgesOf(
+		const QSharedPointer<RealTerminal> &real_terminal) const
+{
+	QVector<QSharedPointer<TerminalStripBridge>> list;
+	if (!real_terminal) {
+		return list;
+	}
+	for (const auto &bridge : m_bridge) {
+		if (bridge && bridge->realTerminals().contains(real_terminal)) {
+			list << bridge;
+		}
+	}
+	return list;
+}
+
+/**
+ * @brief TerminalStrip::setBridges
+ * Replace every bridge of this strip with @p bridges: the way they were
+ * handed over, hand-set ones and drawing ones alike.
+ * @param bridges
+ */
+void TerminalStrip::setBridges(const QVector<QSharedPointer<TerminalStripBridge>> &bridges)
+{
+	m_bridge = bridges;
+	emit bridgeChanged();
+}
+
+/**
+ * @brief TerminalStrip::automaticBridges
+ * @return the bridges this strip holds which were brought here by the
+ * drawing, as they stand now
+ */
+QList<TerminalStrip::DrawingBridge> TerminalStrip::automaticBridges() const
+{
+	QList<DrawingBridge> list;
+	for (const auto &bridge : m_bridge)
+	{
+		if (!bridge || !bridge->automatic()) {
+			continue;
+		}
+		DrawingBridge drawn;
+		drawn.source = bridge->source();
+		drawn.real_terminals = bridge->realTerminals();
+		drawn.color = bridge->color();
+		drawn.track = bridge->track();
+		list << drawn;
+	}
+	return list;
+}
+
+/**
+ * @brief TerminalStrip::setAutomaticBridges
+ * Bring the bridges of the drawing into this strip: what the drawing
+ * says, these bridges say. A bridge whose line is gone in the drawing
+ * goes, a new one comes, and one which stays is changed where it stands
+ * -- the bridges he set by hand are never touched.
+ * @param bridges what the drawing says, one per drawn bridge
+ */
+void TerminalStrip::setAutomaticBridges(const QList<DrawingBridge> &bridges)
+{
+		//What is no longer drawn goes
+	for (int i = m_bridge.size() - 1 ; i >= 0 ; --i)
+	{
+		const auto bridge = m_bridge.at(i);
+		if (!bridge || !bridge->automatic()) {
+			continue;
+		}
+		bool stays = false;
+		for (const DrawingBridge &wanted : bridges) {
+			if (wanted.source == bridge->source()) {
+				stays = true;
+				break;
+			}
+		}
+		if (!stays) {
+			m_bridge.removeAt(i);
+		}
+	}
+
+	// Sorting can change which spans overlap. Older layouts use the first
+	// free groove. At a fixed bar, keep the drawing's column if it fits.
+	QList<QPair<BridgeSpan, int>> placed;
+	for (const auto &bar : std::as_const(m_bridge)) {
+		if (bar && !bar->automatic())
+			placed.append({spanOf(bar->realTerminals()), bar->track()});
+	}
+
+	QList<DrawingBridge> ordered = bridges;
+	std::sort(ordered.begin(), ordered.end(),
+			  [](const DrawingBridge &a, const DrawingBridge &b)
+	{
+		return spanOf(a.real_terminals).first < spanOf(b.real_terminals).first;
+	});
+
+		//What is drawn comes
+	for (const DrawingBridge &wanted : ordered)
+	{
+		QSharedPointer<TerminalStripBridge> bridge;
+		for (const auto &candidate : std::as_const(m_bridge)) {
+			if (candidate && candidate->automatic() && candidate->source() == wanted.source) {
+				bridge = candidate;
+				break;
+			}
+		}
+		if (!bridge) {
+			auto br_ = new TerminalStripBridge(this);
+			bridge = br_->sharedRef();
+			bridge->setAutomatic(true);
+			bridge->setSource(wanted.source);
+			m_bridge.append(bridge);
+		}
+
+		bridge->setColor(wanted.color);
+		bridge->removeTerminals(bridge->realTerminals());
+		bridge->addTerminals(wanted.real_terminals);
+
+		const auto span = spanOf(wanted.real_terminals);
+		QList<int> free{1, 2, 3, 4};
+		for (const auto &[other, track] : std::as_const(placed)) {
+			if (other.overlaps(span.first, span.last)) free.removeOne(track);
+		}
+		const bool fixed = !reservedBridgeTracks(span.first, span.last).isEmpty();
+		bridge->setTrack(fixed && free.contains(wanted.track) ? wanted.track : free.value(0, 4));
+		placed.append({span, bridge->track()});
+	}
+
+	emit bridgeChanged();
 }
 
 /**
@@ -995,6 +1376,22 @@ QDomElement TerminalStrip::toXml(QDomDocument &parent_document)
  * @param xml_element
  * @return Set up this terminal strip from the xml description \p xml_element
  */
+/**
+ * @brief readStage
+ * Give \p real_terminal the stage written in \p xml_real, when the
+ * layout has one: terminals written before the stage existed have none
+ * and keep the number of their position.
+ */
+static void readStage(const QDomElement &xml_real,
+					  const QSharedPointer<RealTerminal> &real_terminal)
+{
+	bool ok = false;
+	const int stage = xml_real.attribute(QStringLiteral("stage")).toInt(&ok);
+	if (ok && real_terminal) {
+		real_terminal->setStage(stage);
+	}
+}
+
 bool TerminalStrip::fromXml(QDomElement &xml_element)
 {
 	if (xml_element.tagName() != xmlTagName()) {
@@ -1011,8 +1408,23 @@ bool TerminalStrip::fromXml(QDomElement &xml_element)
 	auto xml_layout = xml_element.firstChildElement(QStringLiteral("layout"));
 	if (!xml_layout.isNull())
 	{
-			//Get all free elements terminal of the project
-		const ElementProvider ep(m_project);
+			//The folios holding its terminals are built (lazy folios):
+			//a strip is read with the project, before the database could
+			//tell where any symbol is
+		QSet<QUuid> terminals;
+		const QDomNodeList xml_reals = xml_layout.elementsByTagName(RealTerminal::xmlTagName());
+		for (int i = 0 ; i < xml_reals.size() ; ++i) {
+				//A spare terminal is on no folio
+			const auto element_uuid_ = xml_reals.at(i).toElement().attribute(QStringLiteral("element_uuid"));
+			if (!element_uuid_.isEmpty()) {
+				terminals.insert(QUuid(element_uuid_));
+			}
+		}
+		m_project->buildFoliosHoldingSymbols(terminals);
+
+			//Get all free elements terminal of the project: its own are on
+			//the folios just built
+		const ElementProvider ep(m_project->builtFolios());
 		auto free_terminals = ep.freeTerminal();
 
 			//Read each physical terminal
@@ -1023,17 +1435,32 @@ bool TerminalStrip::fromXml(QDomElement &xml_element)
 				//Read each real terminal of the current physical terminal of the loop
 			for (auto &xml_real : QETXML::findInDomElement(xml_physical, RealTerminal::xmlTagName()))
 			{
+					//A spare terminal (on no folio) has its own data
+				if (auto spare_ = RealTerminal::spareFromXml(xml_real)) {
+					real_t_vector.append(spare_);
+					readStage(xml_real, spare_);
+					continue;
+				}
+
 				const auto uuid_ = QUuid(xml_real.attribute(QStringLiteral("element_uuid")));
+				bool found = false;
 				for (auto terminal_elmt : std::as_const(free_terminals))
 				{
 					if (terminal_elmt->uuid() == uuid_)
 					{
 						real_t_vector.append(terminal_elmt->realTerminal());
+						readStage(xml_real, terminal_elmt->realTerminal());
 							//Remove the actual terminal element from the vector, they dicrease the size
 							//of the vector and so each iteration have less terminal element to check
 						free_terminals.removeOne(terminal_elmt);
+						found = true;
 						break;
 					}
+				}
+				if (!found) {
+					qWarning() << "TerminalStrip::fromXml: strip" << name()
+							   << "lists terminal" << uuid_.toString()
+							   << "but no free terminal symbol has this uuid; it is left out";
 				}
 			}
 

@@ -17,13 +17,33 @@
 */
 #include "diagramcommands.h"
 
-#include "autobreakconductor.h"
+#include "autoconnect.h"
+#include "autoNum/elementautonumschemecommand.h"
 #include "diagram.h"
+#include "itemgroups.h"
 #include "qetproject.h"
 #include "qetgraphicsitem/conductortextitem.h"
+#include "qetgraphicsitem/diagramimageitem.h"
+#include "qetgraphicsitem/dynamicelementtextitem.h"
 #include "qetgraphicsitem/element.h"
 #include "qetgraphicsitem/elementtextitemgroup.h"
+#include "qetgraphicsitem/independenttextitem.h"
+#include "qetgraphicsitem/qetshapeitem.h"
+#include "qetinformation.h"
 #include "qgimanager.h"
+
+namespace {
+/// Is @p element among those the numberings in @p schemes are given to?
+bool pasted_schemes_has(const QMap<QString, QVector<Element *>> &schemes, const Element *element)
+{
+	for (auto it = schemes.constBegin() ; it != schemes.constEnd() ; ++it) {
+		if (it.value().contains(const_cast<Element *>(element))) {
+			return true;
+		}
+	}
+	return false;
+}
+} // namespace
 
 /**
 	@brief PasteDiagramCommand::PasteDiagramCommand
@@ -36,10 +56,10 @@ PasteDiagramCommand::PasteDiagramCommand( Diagram *dia, const DiagramContent &c,
 	QUndoCommand(parent),
 	content(c),
 	diagram(dia),
-	filter(DiagramContent::Elements|DiagramContent::TextFields|DiagramContent::Images|DiagramContent::ConductorsToMove | DiagramContent::Shapes),
+	filter(DiagramContent::Elements|DiagramContent::TextFields|DiagramContent::Images|DiagramContent::ConductorsToMove | DiagramContent::Shapes | DiagramContent::Dimensions),
 	first_redo(true)
 {
-	setText(QObject::tr("coller %1", "undo caption - %1 is a sentence listing the content to paste").arg(content.sentence(filter)));
+	setText(QObject::tr("paste %1", "undo caption - %1 is a sentence listing the content to paste").arg(content.sentence(filter)));
 	diagram -> qgiManager().manage(content.items(filter));
 }
 
@@ -50,7 +70,52 @@ PasteDiagramCommand::PasteDiagramCommand( Diagram *dia, const DiagramContent &c,
 PasteDiagramCommand::~PasteDiagramCommand()
 {
 	diagram -> qgiManager().release(content.items(filter));
-	delete m_break_cmd;
+}
+
+/**
+	@brief PasteDiagramCommand::eraseInformation
+	Empty the label, formula, comment and location of a pasted @p element,
+	as the erase-label-on-copy preference asks. A report of a project with
+	chained reports keeps them: its label is the name of the chain.
+	DiagramEventAddPaste erases them as soon as the copy is under the
+	cursor too, so what is carried about is what lands (issue #2122).
+*/
+void PasteDiagramCommand::eraseInformation(Diagram *diagram, Element *e)
+{
+	const bool chained = diagram && diagram->project()
+			&& diagram->project()->chainedReports();
+	if (chained && (e->linkType() & Element::AllReport)) {
+		return;
+	}
+	DiagramContext dc = e->elementInformations();
+	dc.addValue("formula", "");
+	dc.addValue("label", "");
+	dc.addValue("comment", "");
+	dc.addValue("location", "");
+	setInformation(e, dc);
+}
+
+/**
+	@brief PasteDiagramCommand::setInformation
+	Give @p element the information @p info without its texts moving.
+	Alignment is blocked during setElementInformations for non-slaves,
+	same as Element::fromXml().
+*/
+void PasteDiagramCommand::setInformation(Element *e, const DiagramContext &info)
+{
+	if (e->linkType() != Element::Slave) {
+		for (DynamicElementTextItem *deti : e->dynamicTextItems())
+			deti->m_block_alignment = true;
+		for (auto *group : e->textGroups())
+			group->blockAlignmentUpdate(true);
+	}
+
+	e->setElementInformations(info);
+
+	for (DynamicElementTextItem *deti : e->dynamicTextItems())
+		deti->m_block_alignment = false;
+	for (auto *group : e->textGroups())
+		group->blockAlignmentUpdate(false);
 }
 
 /**
@@ -61,9 +126,9 @@ void PasteDiagramCommand::undo()
 {
 	diagram -> showMe();
 
-		//Undo auto-break before removing items, so terminals are still on scene
-	if (m_break_cmd)
-		m_break_cmd->undo();
+		//The numbering of the pasted elements, if any: gives the numbers
+		//back to the numberings they came from
+	QUndoCommand::undo();
 
 	foreach(QGraphicsItem *item, content.items(filter))
 		diagram->removeItem(item);
@@ -82,53 +147,207 @@ void PasteDiagramCommand::redo()
 	{
 		first_redo = false;
 
-		//this is the first paste, we do some actions for the new element
+		//Resolve a linked master/slave pair pasted together (bugtracker
+		//#607) before anything below renews their uuids: at this exact
+		//moment a pasted element's tmp_uuids_link still holds its
+		//source's original partner uuid, which still equals the
+		//not-yet-renewed uuid of that partner's own pasted copy if it
+		//was carried along in the same batch. Scoped to this batch only
+		//(not a project-wide search), so a pair pasted together links to
+		//each other and not to an original element left elsewhere that
+		//happens to still carry that same soon-to-be-replaced uuid. If
+		//only one half of a linked group was pasted, its link entry
+		//simply finds no match here and is dropped -- same "leave it
+		//unlinked" outcome as always.
 		const QList <Element *> elmts_list = content.m_elements;
+		for (Element *e : elmts_list) {
+			e->initLink(elmts_list);
+		}
+
+		//The numberings the pasted elements follow, known now: the label
+		//erasing below empties their formula. Pasted elements get the next
+		//number of their numbering, as placed ones do, instead of the
+		//label of the element they were copied from.
+		const bool autonumber = m_autonumber && settings.value(
+					"diagramcommands/autonumber-pasted-elements", true).toBool();
+		QETProject *project = diagram->project();
+		QMap<QString, QVector<Element *>> pasted_schemes;
+		if (project && autonumber) {
+			pasted_schemes = ElementAutoNumSchemeCommand::pastedSchemes(project, elmts_list);
+		}
+
+		//make new uuid for every pasted conductor, because old uuid are
+		//the uuid of the copied conductor
+		const QList <Conductor *> all_pasted_conductors = content.conductors();
+		for (Conductor *c : all_pasted_conductors) {
+			c -> newUuid();
+		}
+		for (IndependentTextItem *t : std::as_const(content.m_text_fields)) {
+			t -> newUuid();
+		}
+		for (DiagramImageItem *i : std::as_const(content.m_images)) {
+			i -> newUuid();
+		}
+		for (QetShapeItem *s : std::as_const(content.m_shapes)) {
+			s -> newUuid();
+		}
+
+		//this is the first paste, we do some actions for the new element
 		for (Element *e : elmts_list)
 		{
 			//make new uuid, because old uuid are the uuid of the copied element
 			e -> newUuid();
 
+			// PLC slaves carry master-specific data (type, address,
+			// function, cross-ref, etc.) in their elementInformations.
+			// Always clear those on paste so the duplicate starts clean,
+			// regardless of the user's erase-label-on-copy preference.
+			// A slave pasted together with its master was relinked to the
+			// master's copy by initLink() above: that data is still right,
+			// and its texts show the master's label, so leave it alone.
+			const bool is_slave = (e->linkType() == Element::Slave);
+			if (is_slave && e->isFree()) {
+				DiagramContext dc = e->elementInformations();
+				dc.remove(QETInformation::ELMT_PLC_TYPE);
+				dc.remove(QETInformation::ELMT_PLC_ADDRESS);
+				dc.remove(QETInformation::ELMT_PLC_FUNCTION);
+				dc.remove(QETInformation::ELMT_PLC_COMMENT);
+				dc.remove(QETInformation::ELMT_PLC_CROSSREF);
+				dc.remove(QETInformation::ELMT_LABEL);
+				dc.remove(QETInformation::ELMT_PLC_TC);
+				dc.remove(QETInformation::ELMT_PLC_T1);
+				dc.remove(QETInformation::ELMT_PLC_T2);
+				dc.remove(QETInformation::ELMT_PLC_T3);
+				dc.remove(QETInformation::ELMT_PLC_T4);
+				dc.remove(QStringLiteral("xref"));
+
+				// Block alignment before setElementInformations so
+				// that elementInfoChanged() resolves texts without
+				// finishAlignment() shifting right/center-aligned items.
+				for (DynamicElementTextItem *deti : e->dynamicTextItems())
+					deti->m_block_alignment = true;
+				for (auto *group : e->textGroups())
+					group->blockAlignmentUpdate(true);
+
+				e->setElementInformations(dc);
+
+				for (DynamicElementTextItem *deti : e->dynamicTextItems())
+					deti->m_block_alignment = false;
+				for (auto *group : e->textGroups())
+					group->blockAlignmentUpdate(false);
+
+				// After setElementInformations, elementInfoChanged()
+				// resolves composite text with cleaned dc.  Clear
+				// all non-UserText items directly as a safety net.
+				for (DynamicElementTextItem *deti : e->dynamicTextItems()) {
+					if (deti->textFrom() != DynamicElementTextItem::UserText) {
+						deti->m_block_alignment = true;
+						deti->setPlainText(QString());
+						deti->m_block_alignment = false;
+					}
+				}
+				for (auto *group : e->textGroups()) {
+					for (DynamicElementTextItem *deti : group->texts()) {
+						if (deti->textFrom() != DynamicElementTextItem::UserText) {
+							deti->m_block_alignment = true;
+							deti->setPlainText(QString());
+							deti->m_block_alignment = false;
+						}
+					}
+				}
+			}
+
 			if (settings.value("diagramcommands/erase-label-on-copy", true).toBool())
 			{
-				//Reset the information about the label, the comment and location
-				DiagramContext dc = e->elementInformations();
-				dc.addValue("formula", "");
-				dc.addValue("label", "");
-				dc.addValue("comment", "");
-				dc.addValue("location", "");
-				e->setElementInformations(dc);
-				
-				//Reset the text of conductors
+				eraseInformation(diagram, e);
+
+				//Reset the text of conductors, the same way the label/comment/
+				//location above are reset to "" rather than to some other
+				//value - "erase on copy" means erase, not "replace with the
+				//project's default new-conductor text" (which happens to
+				//default to a literal "_" character, unrelated to whether the
+				//user wanted this copy's old label kept or cleared; see
+				//issue #413).
 				const QList <Conductor *> conductors_list = content.m_conductors_to_move;
 				for (Conductor *c : conductors_list)
 				{
 					ConductorProperties cp = c -> properties();
-					cp.text = c->diagram() ? c -> diagram() -> defaultConductorProperties.text : "_";
+					cp.text = "";
 					c -> setProperties(cp);
 				}
 			}
 		}
 
-			//Auto-break conductors on first paste. Items are already on the
-			//scene at this point (added before this command was created).
-		if (diagram->project()->autoBreakConductor())
-		{
-			m_break_cmd = new QUndoCommand();
-			QList<Conductor *> conductors_handled;
-			QSet<Terminal *> used_terminals;
-			for (Element *e : content.m_elements) {
-				autoBreakConductors(diagram, e, m_break_cmd,
-						    conductors_handled, used_terminals);
-			}
-			if (m_break_cmd->childCount() == 0) {
-				delete m_break_cmd;
-				m_break_cmd = nullptr;
-			}
-			else
+			//What the pasted elements keep of their numbering names a
+			//numbering of this project, or none (a paste from another
+			//project, or from a file written before the ids)
+		if (project) {
+			ElementAutoNumSchemeCommand::linkPasted(project, elmts_list);
+			if (autonumber)
 			{
-				m_break_cmd->redo();
+					//A formula which names no numbering of this project is
+					//not kept: it would stand for a numbering which does
+					//not exist here, with a label which is not its result.
+					//The label is what the erase preference made of it.
+					//A formula with no sequential part (%sequ_, %sequf_...)
+					//stands for no numbering: it is a formula written by
+					//hand, kept when the erase preference keeps it
+					//(bugtracker #1828).
+				for (Element *e : elmts_list)
+				{
+					const DiagramContext &info = e->elementInformations();
+					const QString formula = info.value(QETInformation::ELMT_FORMULA).toString();
+					if (e->linkType() == Element::Slave || (e->linkType() & Element::AllReport)
+							|| formula.isEmpty()
+							|| !formula.contains(QLatin1String("%seq"))
+							|| !ElementAutoNumSchemeCommand::followedScheme(project, info).isEmpty()
+							|| pasted_schemes_has(pasted_schemes, e)) {
+						continue;
+					}
+					DiagramContext dc = info;
+					dc.addValue(QETInformation::ELMT_FORMULA, QString());
+					for (DynamicElementTextItem *deti : e->dynamicTextItems())
+						deti->m_block_alignment = true;
+					for (auto *group : e->textGroups())
+						group->blockAlignmentUpdate(true);
+					e->setElementInformations(dc);
+					for (DynamicElementTextItem *deti : e->dynamicTextItems())
+						deti->m_block_alignment = false;
+					for (auto *group : e->textGroups())
+						group->blockAlignmentUpdate(false);
+				}
 			}
+			if (!pasted_schemes.isEmpty()) {
+				ElementAutoNumSchemeCommand::numberPasted(project, pasted_schemes, this);
+			}
+		}
+
+			//Pasted groups become new groups: the members of one source
+			//group all get the same new uuid, never the source's, or the
+			//copy would join the original's group. After the elements got
+			//their own uuids: the database row is found by uuid, and before
+			//that it would have been the source element's row.
+		QHash<QUuid, QUuid> renewed_groups;
+		for (QGraphicsItem *item : content.items(DiagramContent::Elements
+												 | DiagramContent::TextFields
+												 | DiagramContent::Images
+												 | DiagramContent::Shapes))
+		{
+			const QUuid source_group = ItemGroups::groupOf(item);
+			if (source_group.isNull()) {
+				continue;
+			}
+			if (!renewed_groups.contains(source_group)) {
+				renewed_groups.insert(source_group, QUuid::createUuid());
+			}
+			diagram -> setItemGroup(item, renewed_groups.value(source_group));
+		}
+
+			//Keep automatic connections up to date when elements are pasted
+			//(splits automatic wires they land on and connects free aligned
+			//terminals in the same undo step).
+		if (!content.m_elements.isEmpty() && AutoConnect::isOn(diagram)) {
+			AutoConnect::update(diagram, content.m_elements, {}, this);
 		}
 	}
 	else
@@ -137,11 +356,11 @@ void PasteDiagramCommand::redo()
 		for (QGraphicsItem *item : qgis_list) {
 			diagram->addItem(item);
 		}
-
-			//Re-execute the stored break commands (items are back on scene)
-		if (m_break_cmd)
-			m_break_cmd->redo();
 	}
+
+		//The numbering of the pasted elements, if any, on the first redo
+		//as well as on the next ones
+	QUndoCommand::redo();
 
 	const QList<QGraphicsItem *> qgis_list = content.items();
 	for (QGraphicsItem *qgi : qgis_list)
@@ -165,7 +384,7 @@ CutDiagramCommand::CutDiagramCommand(
 	setText(
 		QString(
 			QObject::tr(
-				"couper %1",
+				"cut %1",
 				"undo caption - %1 is a sentence listing the content to cut"
 			).arg(content.sentence(DiagramContent::All))
 		)
@@ -278,7 +497,7 @@ void MoveConductorsTextsCommand::regenerateTextLabel()
 	setText(
 		QString(
 			QObject::tr(
-				"déplacer %1",
+				"move %1",
 				"undo caption - %1 is a sentence listing the moved content"
 			).arg(moved_content_sentence)
 		)
@@ -299,7 +518,7 @@ ChangeDiagramTextCommand::ChangeDiagramTextCommand(
 	const QString &after,
 	QUndoCommand *parent
 ) :
-	QUndoCommand(QObject::tr("modifier le texte", "undo caption"), parent),
+	QUndoCommand(QObject::tr("modify text", "undo caption"), parent),
 	text_item(dti),
 	text_before(before),
 	text_after(after),
@@ -351,7 +570,7 @@ ChangeConductorCommand::ChangeConductorCommand(
 	Qt::Corner path_t,
 	QUndoCommand *parent
 ) :
-	QUndoCommand(QObject::tr("modifier un conducteur", "undo caption"), parent),
+	QUndoCommand(QObject::tr("modify a conductor", "undo caption"), parent),
 	conductor(c),
 	old_profile(old_p),
 	new_profile(new_p),
@@ -422,7 +641,7 @@ ResetConductorCommand::ResetConductorCommand(
 {
 	setText(
 		QObject::tr(
-			"Réinitialiser %1",
+			"Reset %1",
 			"undo caption - %1 is a sentence listing the reset content"
 		).arg(QET::ElementsAndConductorsSentence(0, cp.count()))
 	);
@@ -472,7 +691,7 @@ ChangeBorderCommand::ChangeBorderCommand(Diagram *dia,
 					 const BorderProperties &new_bp,
 					 QUndoCommand *parent) :
 	QUndoCommand(
-		QObject::tr("modifier les dimensions du folio", "undo caption"),
+		QObject::tr("change the sheet size", "undo caption"),
 		parent),
 	diagram(dia),
 	old_properties(old_bp),

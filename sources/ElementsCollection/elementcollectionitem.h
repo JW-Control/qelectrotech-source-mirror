@@ -18,7 +18,10 @@
 #ifndef ELEMENTCOLLECTIONITEM2_H
 #define ELEMENTCOLLECTIONITEM2_H
 
+#include <QHash>
 #include <QStandardItem>
+
+namespace pugi { class xml_node; }
 
 /**
 	@brief The ElementCollectionItem class
@@ -33,6 +36,11 @@ class ElementCollectionItem : public QStandardItem
 
 		enum {Type = UserType+1};
 		int type() const override { return Type; }
+			/// What an element's item holds besides its name: the words
+			/// searched in and its kind (link_type: "terminal",
+			/// "master"...). Set by setUpData().
+		static constexpr int SearchRole = Qt::UserRole + 1;
+		static constexpr int LinkTypeRole = Qt::UserRole + 2;
 
 		virtual bool isDir() const = 0;
 		virtual bool isElement() const = 0;
@@ -56,6 +64,19 @@ class ElementCollectionItem : public QStandardItem
 		QList<ElementCollectionItem *> elementsChild() const;
 		QList<ElementCollectionItem *> directoriesChild() const;
 		QList<ElementCollectionItem *> items() const;
+
+		QVariant data(int role = Qt::UserRole + 1) const override;
+		void setData(const QVariant &value, int role = Qt::UserRole + 1) override;
+		void applyDeferredData();
+
+	protected:
+		void setKindData(const pugi::xml_node &definition);
+
+	private:
+			/// Values set by setUpData() while it runs on a worker thread,
+			/// see setData(). Only ever touched by that one worker thread,
+			/// until applyDeferredData() empties it on the GUI thread.
+		QHash<int, QVariant> m_deferred_data;
 };
 
 void setUpData(ElementCollectionItem *eci);

@@ -19,6 +19,7 @@
 #include "qetapp.h"
 #include "qetversion.h"
 #include <QSettings>
+#include <cstring>
 #include <QDirIterator>
 
 #include <QScreen>
@@ -55,43 +56,6 @@ void MachineInfo::send_info_to_debug()
 		<< QLibraryInfo::isDebugBuild();
 	qInfo()<< "Qt library version:"
 		<< QLibraryInfo::version();
-#if QT_VERSION < QT_VERSION_CHECK(6, 0, 0)	// ### Qt 6: remove
-	qInfo()<< "Qt library location default prefix:"
-		<< QLibraryInfo::location(QLibraryInfo::PrefixPath);
-	qInfo()<< "Qt library location documentation:"
-		<< QLibraryInfo::location(QLibraryInfo::DocumentationPath);
-	qInfo()<< "Qt library location headers:"
-		<< QLibraryInfo::location(QLibraryInfo::HeadersPath);
-	qInfo()<< "Qt library location libraries:"
-		<< QLibraryInfo::location(QLibraryInfo::LibrariesPath);
-	qInfo()<< "Qt library location executables:"
-		<< QLibraryInfo::location(QLibraryInfo::LibraryExecutablesPath);
-	qInfo()<< "Qt library location Qt binaries:"
-		<< QLibraryInfo::location(QLibraryInfo::BinariesPath);
-	qInfo()<< "Qt library location Qt plugins:"
-		<< QLibraryInfo::location(QLibraryInfo::PluginsPath);
-	qInfo()<< "Qt library location installed QML extensions:"
-		<< QLibraryInfo::location(QLibraryInfo::ImportsPath);
-	qInfo()<< "Qt library location installed QML extensions:"
-		<< QLibraryInfo::location(QLibraryInfo::Qml2ImportsPath);
-	qInfo()<< "Qt library location dependent Qt data:"
-		<< QLibraryInfo::location(QLibraryInfo::ArchDataPath);
-	qInfo()<< "Qt library location independent Qt data:"
-		<< QLibraryInfo::location(QLibraryInfo::DataPath);
-	qInfo()<< "Qt library location translation:"
-		<< QLibraryInfo::location(QLibraryInfo::TranslationsPath);
-	qInfo()<< "Qt library location examples:"
-		<< QLibraryInfo::location(QLibraryInfo::ExamplesPath);
-	qInfo()<< "Qt library location Qt testcases:"
-		<< QLibraryInfo::location(QLibraryInfo::TestsPath);
-#ifndef Q_OS_WIN
-	qInfo()<< "Qt library location Qt settings:"
-		<< QLibraryInfo::location(QLibraryInfo::SettingsPath);
-#endif
-#else
-#if TODO_LIST
-#pragma message("@TODO remove code for QT 6 or later")
-#endif
 	qInfo()<< "Qt library path default prefix:"
 		<< QLibraryInfo::path(QLibraryInfo::PrefixPath);
 	qInfo()<< "Qt library path documentation:"
@@ -124,16 +88,16 @@ void MachineInfo::send_info_to_debug()
 	qInfo()<< "Qt library path Qt settings:"
 		<< QLibraryInfo::path(QLibraryInfo::SettingsPath);
 #endif
-#endif
 	if (strlen(GIT_COMMIT_SHA)) {
 		qInfo() << "GitRevision " + QString(GIT_COMMIT_SHA);
 	}
 	qInfo()<< "QElectroTech V " + QetVersion::displayedVersion();
-	qInfo()<< QObject::tr("Compilation : ") + pc.built.version;
+	qInfo()<< QObject::tr("Compilation: ") + pc.built.version;
 	qInfo()<< "Built with Qt " + pc.built.QT
 		  + " - " + pc.built.arch
 		  + " - Date : " + pc.built.date
 		  + " : " + pc.built.time;
+	qInfo()<< "KDE Frameworks : " + pc.built.KF;
 	qInfo()<< "Run with Qt "+ QString(qVersion())
 		  + " using"
 		  + QString(" %1 thread(s)").arg(pc.cpu.ThreadCount);
@@ -159,6 +123,8 @@ void MachineInfo::send_info_to_debug()
 	qInfo()<< "";
 	qInfo()<< " System language defined in QET configuration:"<< QString(QETApp::langFromSetting().toLatin1());
 	qInfo()<< " language Path:"<< QString(QETApp::languagesPath().toLatin1());
+	qInfo()<< " Loaded QET translation:"<< QETApp::loadedQetTranslationFile();
+	qInfo()<< " Loaded Qt translation:"<< QETApp::loadedQtTranslationFile();
 	qInfo()<< " Common Elements Dir:"<< QString(QETApp::commonElementsDir().toLatin1());
 	qInfo()<< " Common TitleBlock Templates Dir:"<< QString(QETApp::commonTitleBlockTemplatesDir().toLatin1());
 	qInfo()<< " Custom Elements Dir:"<< QString(QETApp::customElementsDir().toLatin1());
@@ -353,36 +319,61 @@ void MachineInfo::init_get_cpu_info_linux()
 */
 void MachineInfo::init_get_cpu_info_winnt()
 {
-	QProcess wincpuinfo;
-	wincpuinfo.start("wmic",
-			 QStringList() << "cpu" << "get" << "name");
-	wincpuinfo.waitForFinished();
-	QString windows_output = wincpuinfo.readAllStandardOutput().toUpper();
-	pc.cpu.info=QString(windows_output.toLocal8Bit().constData());
+	// wmic is gone from Windows 11 25H2, so read the registry instead.
+	pc.cpu.info = QStringLiteral("Unknown");
+	pc.gpu.info = QStringLiteral("Unknown");
+	pc.gpu.RAM = QStringLiteral("Unknown");
 
-	QProcess wingpuinfo;
-	wingpuinfo.start("wmic",
-			 QStringList()
-			 << "PATH"
-			 << "Win32_videocontroller"
-			 << "get"
-			 << "VideoProcessor ");
-	wingpuinfo.waitForFinished();
-	QString WinGPUOutput = wingpuinfo.readAllStandardOutput();
-	pc.gpu.info=QString(WinGPUOutput.toLocal8Bit().constData());
+#ifdef Q_OS_WIN
+	QSettings cpu_key(
+				"HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System"
+				"\\CentralProcessor\\0",
+				QSettings::NativeFormat);
+	const QString cpu_name = cpu_key.value("ProcessorNameString")
+			.toString().simplified();
+	if (!cpu_name.isEmpty()) {
+		pc.cpu.info = cpu_name;
+	}
 
-	QProcess wingpuraminfo;
-	wingpuraminfo.start("wmic",
-				QStringList()
-				<< "PATH"
-				<< "Win32_videocontroller"
-				<< "get"
-				<< "AdapterRAM ");
-	wingpuraminfo.waitForFinished();
-	QString WinGPURAMOutput = wingpuraminfo.readAllStandardOutput();
-	pc.gpu.RAM=QString("RAM Total : %1 B").arg(
-	WinGPURAMOutput.toLocal8Bit().constData());
-	wingpuraminfo.close();
+	// First display adapter that reports its memory, else the first named one.
+	QSettings video_class(
+				"HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control"
+				"\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}",
+				QSettings::NativeFormat);
+	bool gpu_found = false;
+	const QStringList adapters = video_class.childGroups();
+	for (const QString &adapter : adapters) {
+		video_class.beginGroup(adapter);
+		const QString name = video_class.value("DriverDesc").toString().trimmed();
+		QVariant memory = video_class.value("HardwareInformation.qwMemorySize");
+		video_class.endGroup();
+		if (name.isEmpty()) {
+			continue;
+		}
+
+		// REG_QWORD may come back as a number or as 8 raw bytes.
+		qulonglong bytes = 0;
+		if (memory.typeId() == QMetaType::QByteArray) {
+			const QByteArray raw = memory.toByteArray();
+			if (raw.size() == 8) {
+				std::memcpy(&bytes, raw.constData(), 8);
+			}
+		} else {
+			bytes = memory.toULongLong();
+		}
+
+		if (!gpu_found) {
+			pc.gpu.info = name;
+			gpu_found = true;
+		}
+		if (bytes > 0) {
+			pc.gpu.info = name;
+			pc.gpu.RAM = QString("RAM Total : %1 MB")
+					.arg(bytes / (1024 * 1024));
+			break;
+		}
+	}
+#endif
 
 #ifdef Q_OS_WIN
 	MEMORYSTATUSEX memory_status;
@@ -476,6 +467,7 @@ QString MachineInfo::compilation_info()
 	if (strlen(GIT_COMMIT_SHA)) {
 		compilation_info += "<br> Git Revision : " + QString(GIT_COMMIT_SHA);
 	}
+	compilation_info += "<br>KDE Frameworks : " + pc.built.KF;
 	compilation_info += " <br>Run with Qt " + QString(qVersion());
 	compilation_info += " using"
 			+ QString(" %1 thread(s)").arg(pc.cpu.ThreadCount);

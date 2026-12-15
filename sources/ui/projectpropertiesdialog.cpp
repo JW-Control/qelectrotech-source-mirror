@@ -17,10 +17,12 @@
 */
 #include "projectpropertiesdialog.h"
 
-#include "../configdialog.h"
+#include <configdialog.h>
 #include "configpage/configpages.h"
 #include "configpage/projectconfigpages.h"
-#include "../TerminalStrip/ui/ConfigPage/terminalstripprojectconfigpage.h"
+#include <TerminalStrip/ui/ConfigPage/terminalstripprojectconfigpage.h>
+
+#include "configpage/revisionsconfigpage.h"
 
 #include <QObject>
 
@@ -33,8 +35,9 @@
 ProjectPropertiesDialog::ProjectPropertiesDialog(QETProject *project, QWidget *parent)
 {
 	m_properties_dialog = new ConfigDialog (parent);
-	m_properties_dialog -> setWindowTitle(QObject::tr("Propriétés du projet", "window title"));
-	m_properties_dialog -> addPage(new ProjectMainConfigPage(project));
+	m_properties_dialog -> setWindowTitle(QObject::tr("Project properties", "window title"));
+	ProjectMainConfigPage *mainPage = new ProjectMainConfigPage(project);
+	m_properties_dialog -> addPage(mainPage);
 
 	NewDiagramPage *newDiagramPage = new NewDiagramPage(project,parent,this);
 	m_properties_dialog -> addPage(newDiagramPage);
@@ -43,7 +46,10 @@ ProjectPropertiesDialog::ProjectPropertiesDialog(QETProject *project, QWidget *p
 	m_properties_dialog -> addPage(projectAutoNumConfigPage);
 
 	m_properties_dialog->addPage(new TerminalStripProjectConfigPage { project, parent });
+	m_properties_dialog->addPage(new RevisionsConfigPage(project));
 
+	connect(mainPage, &ProjectMainConfigPage::paperPxPerMmChanged, newDiagramPage, &NewDiagramPage::setPaperPxPerMm);
+	connect(mainPage, &ProjectMainConfigPage::drawingStandardChosen, newDiagramPage, &NewDiagramPage::setDrawingStandard);
 	connect(projectAutoNumConfigPage, qOverload<QString>(&ProjectAutoNumConfigPage::setAutoNum), newDiagramPage, &NewDiagramPage::setFolioAutonum);
 	connect(projectAutoNumConfigPage, &ProjectAutoNumConfigPage::saveCurrentTbp, newDiagramPage, &NewDiagramPage::saveCurrentTbp);
 	connect(projectAutoNumConfigPage, &ProjectAutoNumConfigPage::loadSavedTbp, newDiagramPage, &NewDiagramPage::loadSavedTbp);
@@ -92,4 +98,30 @@ void ProjectPropertiesDialog::changeToFolio()
 			static_cast <ProjectAutoNumConfigPage*>(
 				m_properties_dialog->pages.at(2));
 	autoNumPage->changeToTab(3);
+}
+
+/**
+	@brief ProjectPropertiesDialog::changeToCable
+	Change the current displayed tab to the cable numbering tab.
+	The caller is the cable tool, which opens this window when it finds
+	that the project numbers its cables by no rule at all.
+*/
+void ProjectPropertiesDialog::changeToCable()
+{
+	ProjectAutoNumConfigPage *autoNumPage =
+			static_cast <ProjectAutoNumConfigPage*>(
+				m_properties_dialog->pages.at(2));
+	autoNumPage->changeToCableTab();
+}
+
+/**
+	@brief ProjectPropertiesDialog::changeToElement
+	Change the current displayed tab to the element numberings tab.
+*/
+void ProjectPropertiesDialog::changeToElement()
+{
+	ProjectAutoNumConfigPage *autoNumPage =
+			static_cast <ProjectAutoNumConfigPage*>(
+				m_properties_dialog->pages.at(2));
+	autoNumPage->changeToTab(2);
 }

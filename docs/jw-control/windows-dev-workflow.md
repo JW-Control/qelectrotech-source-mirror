@@ -1,6 +1,6 @@
 # JW QET - Flujo de desarrollo y distribucion en Windows
 
-Este documento describe el flujo interno de JW Control para compilar, ejecutar y empaquetar el fork de QElectroTech en Windows con Qt5 sobre MSYS2 UCRT64.
+Este documento describe el flujo interno de JW Control para compilar, ejecutar y empaquetar el fork de QElectroTech en Windows con Qt6 sobre MSYS2 UCRT64.
 
 ## Primera instalacion en una PC
 
@@ -23,7 +23,7 @@ Luego ejecute:
 setup-jw-qet-dev-environment.bat
 ```
 
-El script solicita elevacion UAC cuando la necesita. Instala o actualiza MSYS2 en `C:\msys64`, instala el toolchain UCRT64/Qt5 usado por el workflow Windows del fork y procura instalar 7-Zip para construir el ejecutable portable autoextraible.
+El script solicita elevacion UAC cuando la necesita. Instala o actualiza MSYS2 en `C:\msys64`, instala el toolchain UCRT64/Qt6 (con Open CASCADE para los modelos STEP) usado por el workflow Windows del fork y procura instalar 7-Zip para construir el ejecutable portable autoextraible.
 
 ## Desarrollo rapido
 
@@ -33,7 +33,7 @@ El comando recomendado durante desarrollo es:
 run-jw-qet-dev.bat
 ```
 
-Este flujo configura `build\jw-qet-dev` la primera vez, recompila incrementalmente los cambios de C/C++ y ejecuta `qelectrotech.exe` directamente usando `elements`, `titleblocks` y `lang` desde el estado actual del repositorio. No genera ningun release.
+Este flujo configura `build\jw-qet-dev-qt6` la primera vez, recompila incrementalmente los cambios de C/C++ y ejecuta `qelectrotech.exe` directamente usando `elements`, `titleblocks` y `lang` desde el estado actual del repositorio. No genera ningun release.
 
 Opciones utiles:
 
@@ -44,7 +44,7 @@ run-jw-qet-dev.bat --qt-debug
 ```
 
 - `--no-build`: ejecuta el ultimo binario sin recompilar.
-- `--clean`: elimina `build\jw-qet-dev`, reconfigura, recompila y ejecuta.
+- `--clean`: elimina `build\jw-qet-dev-qt6`, reconfigura, recompila y ejecuta.
 - `--qt-debug`: activa `QT_DEBUG_PLUGINS=1` para diagnosticar plugins Qt.
 
 El tipo de build de desarrollo por defecto es `RelWithDebInfo`. Para usar simbolos Debug completos:
@@ -75,7 +75,7 @@ build-jw-qet.bat
 Build CMake:
 
 ```text
-build\jw-qet-qt5-nokf
+build\jw-qet-qt6
 ```
 
 Staging temporal:
@@ -103,7 +103,7 @@ build-jw-qet.bat --clean
 
 ## Reempaquetar sin recompilar
 
-Si `build\jw-qet-qt5-nokf\qelectrotech.exe` ya existe:
+Si `build\jw-qet-qt6\qelectrotech.exe` ya existe:
 
 ```bat
 package-jw-qet.bat

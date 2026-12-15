@@ -20,6 +20,9 @@
 
 #include <QWidget>
 
+class QCompleter;
+class QStringListModel;
+
 namespace Ui {
 	class ElementInfoPartWidget;
 }
@@ -41,30 +44,40 @@ class ElementInfoPartWidget : public QWidget
 			QWidget *parent = nullptr);
 		~ElementInfoPartWidget() override;
 
-		QString key () const
-{return key_;}
+		QString key () const {return key_;}
 		QString text () const;
+		bool hasAcceptableInput() const;
 		void setText (const QString &);
 		void setPlaceHolderText (const QString &text);
+		QStringList suggestions () const;
+		void setSuggestions (const QStringList &suggestions);
 		void setFocusTolineEdit();
 		void setEnabled(bool e);
 		void setDisabled(bool d);
 		void setEraseTextVisible (bool visible);
 		void setEraseTextChecked (bool check);
 		Qt::CheckState EraseTextCheckState ()const;
+		void setMaterialButtonVisible (bool visible);
+		bool eventFilter(QObject *watched, QEvent *event) override;
 
 	signals:
 		void textEdited  (const QString & text);
 		void textChanged (const QString & text);
+		void editingFinished();
+		void suggestionActivated(const QString &text);
+		void materialButtonClicked();
 
 		//ATTRIBUTES
 	private slots:
 		void on_m_erase_text_clicked();
+		void editOnSeveralLines();
 		
 	private:
 		Ui::ElementInfoPartWidget *ui;
 		QString key_;
 		bool m_show_erase = false;
+		QCompleter *m_completer = nullptr;
+		QStringListModel *m_suggestions_model = nullptr;
 };
 
 #endif // ELEMENTINFOPARTWIDGET_H

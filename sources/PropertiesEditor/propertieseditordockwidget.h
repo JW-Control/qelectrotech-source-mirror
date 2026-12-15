@@ -19,8 +19,10 @@
 #define SELECTIONPROPERTIESDOCKWIDGET_H
 
 #include <QDockWidget>
+#include <QPointer>
 
 class PropertiesEditorWidget;
+class QScrollArea;
 
 namespace Ui {
 	class PropertiesEditorDockWidget;
@@ -40,12 +42,30 @@ class PropertiesEditorDockWidget : public QDockWidget
 		bool addEditor (PropertiesEditorWidget *editor, int index = 0);
 		QList<PropertiesEditorWidget *> editors() const;
 		bool removeEditor (PropertiesEditorWidget *editor);
+		QSize sizeHint() const override;
 
 	protected:
+		bool eventFilter(QObject *watched, QEvent *event) override;
 		QList <PropertiesEditorWidget *> m_editor_list;
 
 	private:
+		void rememberHeight();
+		void restoreHeight();
+		void updateSizeConstraint();
+		void fitScrollArea();
+		bool isTabbed() const;
+			/**
+				The scroll area a widget stands in, on its way up to this
+				dock's own contents -- 0 when it stands in none of them.
+			*/
+		QScrollArea *scrollAreaOf(QWidget *widget) const;
+
 		Ui::PropertiesEditorDockWidget *ui;
+		QList<QPointer<QDockWidget>> m_area_docks;
+		QList<int> m_area_heights;
+		bool m_restore_pending = false;
+			// Floated while empty: grow to the editors when they come
+		bool m_grow_when_filled = false;
 };
 
 #endif // SELECTIONPROPERTIESDOCKWIDGET_H

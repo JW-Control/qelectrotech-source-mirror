@@ -18,13 +18,15 @@
 #ifndef AUTONUMBERINGDOCKWIDGET_H
 #define AUTONUMBERINGDOCKWIDGET_H
 
-#include "../../projectview.h"
-#include "../../qetproject.h"
+#include <projectview.h>
+#include <qetproject.h>
 
 #include <QDockWidget>
+#include <QPointer>
 
 class QComboBox;
 class QLineEdit;
+class QPushButton;
 class QSpinBox;
 
 namespace Ui {
@@ -58,6 +60,9 @@ class AutoNumberingDockWidget : public QDockWidget
 		void refreshValueFields();
 
 		void on_m_configure_pb_clicked();
+		void applyElementSchemeToSelection();
+		void updateApplyEnabled();
+		void followSelectionOf(DiagramView *view);
 
 		void on_m_conductor_reset_start_pb_clicked();
 		void on_m_element_reset_start_pb_clicked();
@@ -99,6 +104,10 @@ class AutoNumberingDockWidget : public QDockWidget
 			/// Read/write the numerotation context named in combo_box.
 		NumerotationContext contextFor(QComboBox *combo_box, AutoNumCategory category) const;
 		void storeContext(QComboBox *combo_box, AutoNumCategory category, const NumerotationContext &context);
+			/// Write the folio-bound parts of @p context into the folio
+			/// being looked at, which counts them for itself (see
+			/// Diagram::setFolioSeqValues()).
+		void storeFolioCounters(const QString &title, const NumerotationContext &context);
 
 			/// Index of the counter the value field shows and edits: the last
 			/// part that actually progresses. Returns -1 when the context has
@@ -126,6 +135,8 @@ class AutoNumberingDockWidget : public QDockWidget
 			/// this replaces refreshValueField() at each of them.
 		void refreshRow(AutoNumCategory category);
 
+		QPushButton *m_element_apply_pb = nullptr;
+		QPointer<Diagram> m_selection_diagram;   ///< the folio whose selection enables the apply button
 		Ui::AutoNumberingDockWidget *ui;
 		QETProject* m_project = nullptr;
 		ProjectView* m_project_view = nullptr;

@@ -50,6 +50,11 @@ class XRefProperties : public PropertiesInterface
 	bool fromXml(const QDomElement &xml_element) override;
 
 	static QHash<QString, XRefProperties> defaultProperties();
+	static QString asBeforeMasterLabel();
+	static QString asBeforeSlaveLabel();
+	static QString iecMasterLabel();
+	static QString iecSlaveLabel();
+	bool followDrawingStandard(bool iec);
 
 	bool operator == (const XRefProperties &xrp) const;
 	bool operator != (const XRefProperties &xrp) const;
@@ -59,6 +64,12 @@ class XRefProperties : public PropertiesInterface
 
 	void setShowTerminalName (const bool a) {m_show_terminal_name = a;}
 	bool showTerminalName	 () const		{return m_show_terminal_name;}
+
+	void setShowAllConfiguredSlaves (const bool a) {m_show_all_configured_slaves = a;}
+	bool showAllConfiguredSlaves	 () const	   {return m_show_all_configured_slaves;}
+
+	void setStackOverlapping (const bool a) {m_stack_overlapping = a;}
+	bool stackOverlapping	 () const		{return m_stack_overlapping;}
 
 	void setDisplayHas	  (const DisplayHas dh) {m_display = dh;}
 	DisplayHas displayHas () const				{return m_display;}
@@ -74,17 +85,30 @@ class XRefProperties : public PropertiesInterface
 	void setMasterLabel (const QString master) {m_master_label = master;}
 	QString masterLabel () const			   {return m_master_label;}
 
+		/**
+			The font the reference of a cable is written with, as the
+			settings describe it -- empty when he has not set one, which
+			leaves the reference with the font of the cable texts.
+		*/
+	void setFont (const QString &font) {m_font = font;}
+	QString font () const				{return m_font;}
+
 	void setSlaveLabel(const QString slave) {m_slave_label = slave;}
 	QString slaveLabel () const				{return m_slave_label;}
 
 	void setOffset(const int offset) {m_offset = offset;}
 	int offset() const				 {return m_offset;}
 
+	void setSlaveOffset(const int offset) {m_slave_offset = offset;}
+	int slaveOffset() const				 {return m_slave_offset;}
+
 	void setKey(QString& key) {m_key = key;}
 
 	private:
 	bool m_show_power_ctc;
 	bool m_show_terminal_name;
+	bool m_show_all_configured_slaves;
+	bool m_stack_overlapping;
 	DisplayHas m_display;
 	SnapTo m_snap_to;
 	Qt::AlignmentFlag m_xref_pos;
@@ -92,7 +116,9 @@ class XRefProperties : public PropertiesInterface
 	QStringList m_prefix_keys;
 	QString m_master_label;
 	QString m_slave_label;
+	QString m_font;
 	int     m_offset;
+	int     m_slave_offset;
 	QString m_key;
 };
 

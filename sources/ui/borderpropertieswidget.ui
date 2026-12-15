@@ -17,16 +17,16 @@
    <item>
     <widget class="QGroupBox" name="border_gb">
      <property name="title">
-      <string>Dimensions du folio</string>
+      <string>Sheet size</string>
      </property>
      <layout class="QGridLayout" name="gridLayout">
       <item row="1" column="2">
        <widget class="QSpinBox" name="m_rows_height_sp">
         <property name="suffix">
-         <string comment="pixel" extracomment="pixel">px</string>
+         <string comment="pixel" extracomment="pixel">pixel</string>
         </property>
         <property name="prefix">
-         <string>x</string>
+         <string>× </string>
         </property>
         <property name="maximum">
          <number>1000</number>
@@ -39,10 +39,10 @@
       <item row="0" column="2">
        <widget class="QSpinBox" name="m_columns_width_sp">
         <property name="suffix">
-         <string comment="pixel" extracomment="pixel">px</string>
+         <string comment="pixel" extracomment="pixel">pixel</string>
         </property>
         <property name="prefix">
-         <string>x</string>
+         <string>× </string>
         </property>
         <property name="maximum">
          <number>1000</number>
@@ -52,14 +52,14 @@
       <item row="1" column="0">
        <widget class="QLabel" name="label_3">
         <property name="text">
-         <string>Lignes :</string>
+         <string>Rows:</string>
         </property>
        </widget>
       </item>
       <item row="1" column="3">
        <widget class="QCheckBox" name="m_display_rows_cb">
         <property name="text">
-         <string>Afficher les en-têtes</string>
+         <string>Display headers</string>
         </property>
        </widget>
       </item>
@@ -69,18 +69,45 @@
       <item row="0" column="0">
        <widget class="QLabel" name="label_2">
         <property name="text">
-         <string>Colonnes :</string>
+         <string>Columns:</string>
         </property>
        </widget>
       </item>
       <item row="0" column="3">
        <widget class="QCheckBox" name="m_display_columns_cb">
         <property name="text">
-         <string>Afficher les en-têtes</string>
+         <string>Display headers</string>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="0">
+       <widget class="QLabel" name="m_paper_label">
+        <property name="text">
+         <string>Format:</string>
         </property>
        </widget>
       </item>
       <item row="2" column="1">
+       <widget class="QComboBox" name="m_paper_cb">
+        <property name="toolTip">
+         <string>Sets the columns and rows so the sheet, title block included, has the size of this paper format, at 96 dots per inch like the PDF export.</string>
+        </property>
+       </widget>
+      </item>
+      <item row="2" column="2">
+       <widget class="QComboBox" name="m_orientation_cb"/>
+      </item>
+      <item row="3" column="1" colspan="2">
+       <widget class="QCheckBox" name="m_keep_cells_cb">
+        <property name="toolTip">
+         <string>When a paper format is chosen, keep the number of columns and rows and make them wider or narrower to fill the paper, instead of keeping their size and changing their number. The drawing on the folio keeps its size and place.</string>
+        </property>
+        <property name="text">
+         <string>Keep the number of columns and rows</string>
+        </property>
+       </widget>
+      </item>
+      <item row="4" column="1">
        <spacer name="verticalSpacer">
         <property name="orientation">
          <enum>Qt::Vertical</enum>
@@ -105,6 +132,9 @@
   <tabstop>m_rows_height_sp</tabstop>
   <tabstop>m_display_columns_cb</tabstop>
   <tabstop>m_display_rows_cb</tabstop>
+  <tabstop>m_paper_cb</tabstop>
+  <tabstop>m_orientation_cb</tabstop>
+  <tabstop>m_keep_cells_cb</tabstop>
  </tabstops>
  <resources/>
  <connections/>

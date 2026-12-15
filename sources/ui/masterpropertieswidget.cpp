@@ -16,19 +16,23 @@
  *	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
  */
 #include "masterpropertieswidget.h"
+#include "../devicetype/devicetypelink.h"
 #include "contactgroupselectiondialog.h"
-#include "../qetproject.h"
-#include "../diagram.h"
-#include "../diagramposition.h"
-#include "../elementprovider.h"
-#include "../qetgraphicsitem/element.h"
-#include "../undocommand/linkelementcommand.h"
+#include <qetproject.h>
+#include <diagram.h>
+#include <diagramposition.h>
+#include <elementprovider.h>
+#include <qetgraphicsitem/element.h>
+#include <undocommand/linkelementcommand.h>
 #include "ui_masterpropertieswidget.h"
-#include "../properties/elementdata.h"
+#include <properties/elementdata.h>
+#include <ElementsCollection/elementslocation.h>
 
 #include <QListWidgetItem>
 #include <QMessageBox>
 #include <QTableWidget>
+#include <QPointer>
+#include <QTimer>
 #include <QSpinBox>
 #include <QCheckBox>
 #include <QComboBox>
@@ -60,26 +64,26 @@ m_project(nullptr)
 	QStringList list;
 	QSettings settings;
 	if (settings.value("genericpanel/folio", false).toBool()) {
-		list << tr("Vignette")
-		<< tr("Label de folio")
-		<< tr("Titre de folio")
+		list << tr("Thumbnail")
+		<< tr("Sheet label")
+		<< tr("Sheet title")
 		<< tr("Position");
 	}
 	else {
-		list << tr("Vignette")
-		<< tr("N° de folio")
-		<< tr("Titre de folio")
+		list << tr("Thumbnail")
+		<< tr("Sheet no.")
+		<< tr("Sheet title")
 		<< tr("Position");
 	}
 	ui->m_free_tree_widget->setHeaderLabels(list);
 	ui->m_link_tree_widget->setHeaderLabels(list);
 
 	m_context_menu  = new QMenu(this);
-	m_link_action   = new QAction(tr("Lier l'élément"), this);
-	m_unlink_action = new QAction(tr("Délier l'élément"), this);
-	m_show_qtwi     = new QAction(tr("Montrer l'élément"), this);
-	m_show_element  = new QAction(tr("Montrer l'élément maître"), this);
-	m_save_header_state = new QAction(tr("Enregistrer la disposition"), this);
+	m_link_action   = new QAction(tr("Link the item"), this);
+	m_unlink_action = new QAction(tr("Unlink the item"), this);
+	m_show_qtwi     = new QAction(tr("Show item"), this);
+	m_show_element  = new QAction(tr("Show master element"), this);
+	m_save_header_state = new QAction(tr("Save the layout"), this);
 
 	connect(ui->m_free_tree_widget, &QTreeWidget::itemDoubleClicked,
 			this, &MasterPropertiesWidget::showElementFromTWI);
@@ -202,6 +206,7 @@ void MasterPropertiesWidget::reset()
 		delete qtwi;
 
 	m_qtwi_hash.clear();
+	m_qtwi_uuid_hash.clear();
 	updateUi();
 }
 
@@ -300,22 +305,56 @@ void MasterPropertiesWidget::headerCustomContextMenuRequested(const QPoint &pos)
  */
 void MasterPropertiesWidget::on_link_button_clicked()
 {
+		//A device with a device type, in a project following the types: its
+		//type says what it has, in place of max_slaves (DeviceTypeLink)
+	const bool typed = DeviceTypeLink::limits(m_element);
+	if (typed) {
+		QTreeWidgetItem *current = ui->m_free_tree_widget->currentItem();
+		Element *slave = current ? elementOf(current) : nullptr;
+		if (slave && DeviceTypeLink::refuses(m_element, slave)) {
+			QMessageBox::warning(this->window(), tr("That link cannot be made"),
+								 tr("This device has no free contact of this kind: every "
+									"part of its device type is drawn."));
+			return;
+		}
+		if (slave) {
+			QPointer<Element> linked = slave;
+			connect(slave, &Element::linkedElementChanged, slave, [linked]() {
+					//After the link's own step: the symbol is replaced
+				QTimer::singleShot(0, linked, [linked]() {
+					if (linked && !linked->linkedElements().isEmpty())
+						DeviceTypeLink::takeNextFreePart(linked);
+				});
+			}, Qt::SingleShotConnection);
+		}
+	}
+
 	// Get the maximum number of allowed slaves from the element's information
 	QVariant max_slaves_variant = m_element->kindInformations().value("max_slaves");
 
-	if (max_slaves_variant.isValid() && !max_slaves_variant.toString().isEmpty()) {
+	if (!typed && max_slaves_variant.isValid() && !max_slaves_variant.toString().isEmpty()) {
 		int max_slaves = max_slaves_variant.toInt();
 		int current_slaves = ui->m_link_tree_widget->topLevelItemCount();
 
-		// If a limit is set and reached
+			// If a limit is set and reached, say so but let the user decide.
+			// The limit records how many contacts the part is expected to
+			// carry; it is not a rule the drawing has to obey, and refusing
+			// the link obstructs drawing a schematic before the hardware has
+			// been chosen.
 		if (max_slaves != -1 && current_slaves >= max_slaves) {
 
-
 			// Show a message box with the actual window as parent to ensure it's on top
-			QMessageBox::warning(this->window(),
-								 tr("Nombre maximal d'esclaves atteint."),
-								 tr("Cet élément maître ne peut plus accepter aucun nouveau contact esclave, la limite fixée a été atteinte (Limite: %1).").arg(max_slaves));
-			return;
+			const auto answer = QMessageBox::warning(
+						this->window(),
+						tr("Maximum number of slaves reached."),
+						tr("The limit set for this master element has been reached (Limit: %1).\n"
+						   "\n"
+						   "Do you still want to link this slave contact?").arg(max_slaves),
+						QMessageBox::Yes | QMessageBox::No,
+						QMessageBox::Yes);
+			if (answer != QMessageBox::Yes) {
+				return;
+			}
 		}
 	}
 
@@ -323,7 +362,7 @@ void MasterPropertiesWidget::on_link_button_clicked()
 	QTreeWidgetItem *qtwi = ui->m_free_tree_widget->currentItem();
 	if (qtwi)
 	{
-		Element *slave_elmt = m_qtwi_hash.value(qtwi);
+		Element *slave_elmt = elementOf(qtwi);
 
 		//If master has contact groups, show group selection dialog
 		const auto &groups = m_element->elementData().m_slave_contact_groups;
@@ -401,7 +440,10 @@ void MasterPropertiesWidget::showElementFromTWI(QTreeWidgetItem *qtwi, int colum
 	if (m_element)
 		m_element->setHighlighted(false);
 
-	m_showed_element = m_qtwi_hash[qtwi];
+	m_showed_element = elementOf(qtwi);
+	if (!m_showed_element || !m_showed_element->diagram()) {
+		return;
+	}
 	m_showed_element->diagram()->showMe();
 	m_showed_element->setHighlighted(true);
 	connect(m_showed_element, &QObject::destroyed, this, &MasterPropertiesWidget::showedElementWasDeleted);
@@ -525,12 +567,40 @@ void MasterPropertiesWidget::updateUi()
 
 			// Table
 			m_plc_table = new QTableWidget(m_plc_widget);
-			m_plc_table->setColumnCount(5);
+			m_plc_table->setColumnCount(6);
 			m_plc_table->setHorizontalHeaderLabels({
-				tr("Type"), tr("Adresse"), tr("Fonction"),
-				tr("Commentaire"), tr("Réf. croisée")
+				tr("Type"), tr("Address"), tr("Function"),
+				tr("Annotation"), tr("Cross-reference"), tr("Terminals")
 			});
-			m_plc_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Stretch);
+			m_plc_table->horizontalHeader()->setSectionResizeMode(QHeaderView::Interactive);
+			m_plc_table->horizontalHeader()->setSectionsMovable(true);
+			m_plc_table->horizontalHeader()->resizeSection(0, 120);
+			m_plc_table->horizontalHeader()->resizeSection(1, 100);
+			m_plc_table->horizontalHeader()->resizeSection(2, 150);
+			m_plc_table->horizontalHeader()->resizeSection(3, 150);
+			m_plc_table->horizontalHeader()->resizeSection(4, 100);
+			m_plc_table->horizontalHeader()->resizeSection(5, 120);
+
+			// Restore a previously saved column layout, if any
+			auto *plc_hdr = m_plc_table->horizontalHeader();
+			QSettings plc_settings;
+			const QVariant plc_hdr_state = plc_settings.value(
+				QStringLiteral("masterpropertieswidget/plc-table-header-state"));
+			if (!plc_hdr_state.isNull())
+				plc_hdr->restoreState(plc_hdr_state.toByteArray());
+
+			// Persist the column layout whenever the user resizes or moves a column
+			auto save_plc_header_state = [plc_hdr]()
+			{
+				QSettings settings;
+				settings.setValue(QStringLiteral("masterpropertieswidget/plc-table-header-state"),
+						  plc_hdr->saveState());
+			};
+			connect(plc_hdr, &QHeaderView::sectionResized,
+				this, save_plc_header_state);
+			connect(plc_hdr, &QHeaderView::sectionMoved,
+				this, save_plc_header_state);
+
 			m_plc_table->setSelectionBehavior(QAbstractItemView::SelectItems);
 			m_plc_table->setSelectionMode(QAbstractItemView::ExtendedSelection);
 			m_plc_table->setMinimumHeight(200);
@@ -568,7 +638,6 @@ void MasterPropertiesWidget::updateUi()
 			// Type combo (read-only — type is defined in the editor)
 			auto *type_cb = new QComboBox(m_plc_table);
 			type_cb->setEnabled(false);
-			type_cb->setStyleSheet("QComboBox { background-color: #f0f0f0; }");
 			QStringList plc_types = ElementData::plcIOTypeList();
 			for (int t = 0; t < plc_types.size(); ++t) {
 				type_cb->addItem(plc_types.at(t), t);
@@ -592,6 +661,11 @@ void MasterPropertiesWidget::updateUi()
 			auto *crossref_item = new QTableWidgetItem(io.crossRef);
 			crossref_item->setFlags(crossref_item->flags() & ~Qt::ItemIsEditable);
 			m_plc_table->setItem(row, 4, crossref_item);
+
+			// Anschlüsse (read-only)
+			auto *terminals_item = new QTableWidgetItem(io.terminals.join(QStringLiteral(", ")));
+			terminals_item->setFlags(terminals_item->flags() & ~Qt::ItemIsEditable);
+			m_plc_table->setItem(row, 5, terminals_item);
 		}
 
 		m_plc_table->blockSignals(false);
@@ -601,17 +675,21 @@ void MasterPropertiesWidget::updateUi()
 		if (m_plc_widget)
 			m_plc_widget->setVisible(false);
 
-		// Restore normal widget size policies
-		for (QWidget *w : {static_cast<QWidget*>(ui->m_free_tree_widget),
-				   static_cast<QWidget*>(ui->m_link_tree_widget),
-				   static_cast<QWidget*>(ui->label),
-				   static_cast<QWidget*>(ui->label_2),
-				   static_cast<QWidget*>(ui->link_button),
-				   static_cast<QWidget*>(ui->unlink_button)}) {
-			w->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+		// Restore the size policy each widget has in the .ui file: only
+		// the two lists take the free height. Making every widget
+		// Expanding made the label and button rows as tall as the lists,
+		// with two huge arrow buttons in the middle of the dialog.
+		auto restore = [](QWidget *w, QSizePolicy::Policy h, QSizePolicy::Policy v) {
+			w->setSizePolicy(h, v);
 			w->setMinimumSize(0, 0);
 			w->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
-		}
+		};
+		restore(ui->m_free_tree_widget, QSizePolicy::Expanding, QSizePolicy::Expanding);
+		restore(ui->m_link_tree_widget, QSizePolicy::Expanding, QSizePolicy::Expanding);
+		restore(ui->label,              QSizePolicy::Preferred, QSizePolicy::Preferred);
+		restore(ui->label_2,            QSizePolicy::Preferred, QSizePolicy::Preferred);
+		restore(ui->link_button,        QSizePolicy::Minimum,   QSizePolicy::Fixed);
+		restore(ui->unlink_button,      QSizePolicy::Minimum,   QSizePolicy::Fixed);
 		for (int col = 0; col < ui->gridLayout->columnCount(); ++col)
 			ui->gridLayout->setColumnStretch(col, 0);
 
@@ -619,6 +697,9 @@ void MasterPropertiesWidget::updateUi()
 			return;
 
 		ElementProvider elmt_prov(m_project);
+			//The folios not built yet (lazy folios) are listed from the
+			//project database by addUnbuiltSlaves(), without building them
+		elmt_prov.setBuiltOnly(true);
 		QSettings settings;
 
 		//Build the list of free available element
@@ -656,6 +737,7 @@ void MasterPropertiesWidget::updateUi()
 			items_list.append(qtwi);
 			m_qtwi_hash.insert(qtwi, elmt);
 		}
+		addUnbuiltSlaves(items_list);
 
 		ui->m_free_tree_widget->addTopLevelItems(items_list);
 		items_list.clear();
@@ -806,23 +888,7 @@ void MasterPropertiesWidget::setCellFromValue(int row, int col, const QString &v
 		}
 	}
 	else if (col == 5) {
-		// Terminal count spinbox
-		auto *tc_sb = qobject_cast<QSpinBox*>(m_plc_table->cellWidget(row, col));
-		if (!tc_sb) {
-			tc_sb = new QSpinBox(m_plc_table);
-			tc_sb->setMinimum(1);
-			tc_sb->setMaximum(4);
-			m_plc_table->setCellWidget(row, col, tc_sb);
-			connect(tc_sb, QOverload<int>::of(&QSpinBox::valueChanged),
-				this, [this, row](int) { plcIOCellChanged(row, 5); });
-		}
-		bool ok;
-		int v = val.toInt(&ok);
-		if (ok && v >= 1 && v <= 4)
-			tc_sb->setValue(v);
-	}
-	else if (col == 6) {
-		// CrossRef - read-only
+		// Anschlüsse (read-only)
 		auto *item = new QTableWidgetItem(val);
 		item->setFlags(item->flags() & ~Qt::ItemIsEditable);
 		m_plc_table->setItem(row, col, item);
@@ -860,17 +926,10 @@ void MasterPropertiesWidget::plcAddRow()
 	m_plc_table->setItem(row, 3, new QTableWidgetItem());
 	m_plc_table->setItem(row, 4, new QTableWidgetItem());
 
-	auto *tc_sb = new QSpinBox(m_plc_table);
-	tc_sb->setMinimum(1);
-	tc_sb->setMaximum(4);
-	tc_sb->setValue(1);
-	m_plc_table->setCellWidget(row, 5, tc_sb);
-	connect(tc_sb, QOverload<int>::of(&QSpinBox::valueChanged),
-		this, [this, row](int) { plcIOCellChanged(row, 5); });
-
-	auto *crossref_item = new QTableWidgetItem();
-	crossref_item->setFlags(crossref_item->flags() & ~Qt::ItemIsEditable);
-	m_plc_table->setItem(row, 6, crossref_item);
+	// Anschlüsse (read-only)
+	auto *terminals_item = new QTableWidgetItem();
+	terminals_item->setFlags(terminals_item->flags() & ~Qt::ItemIsEditable);
+	m_plc_table->setItem(row, 5, terminals_item);
 }
 
 /**
@@ -994,17 +1053,11 @@ void MasterPropertiesWidget::plcUpdateDisplaySettings()
 
 	// Preserve existing display settings
 	ElementData ed = m_element->elementData();
-	ElementData::PlcMasterData plc_data = ed.plcMasterData();
+	const auto orig_plc = ed.plcMasterData();
+	ElementData::PlcMasterData plc_data = orig_plc;
 	plc_data.ios.clear();
 
-	// Build address -> original IO lookup to correctly reattach terminal data
-	// after row reorder (move up/down) or row removal
-	QHash<QString, int> addr_to_orig_idx;
-	for (int i = 0; i < ed.plcMasterData().ios.size(); ++i) {
-		addr_to_orig_idx[ed.plcMasterData().ios.at(i).address] = i;
-	}
-
-	// Read IOs from table, preserving terminal data from original IOs
+	// Read IOs from table, preserving terminal data from original IOs by row index
 	for (int row = 0; row < m_plc_table->rowCount(); ++row) {
 		ElementData::PlcIO io;
 
@@ -1028,9 +1081,12 @@ void MasterPropertiesWidget::plcUpdateDisplaySettings()
 		if (crossref_item)
 			io.crossRef = crossref_item->text();
 
-		// Preserve terminal data by looking up original IO via address
-		if (addr_to_orig_idx.contains(io.address)) {
-			const auto orig_io = ed.plcMasterData().ios.at(addr_to_orig_idx.value(io.address));
+		// Preserve terminal data by matching row index directly.
+		// This avoids address-based lookup which fails when all addresses
+		// are empty (common in PLC masters) — a hash collision would cause
+		// only the last IO's terminals to be used for all rows.
+		if (row < orig_plc.ios.size()) {
+			const auto &orig_io = orig_plc.ios.at(row);
 			io.terminalCount = orig_io.terminalCount;
 			io.terminals = orig_io.terminals;
 		}
@@ -1059,7 +1115,87 @@ void MasterPropertiesWidget::plcShowTableContextMenu(const QPoint &pos)
 		return;
 
 	QMenu menu;
-	menu.addAction(tr("Coller depuis le presse-papiers"), this, &MasterPropertiesWidget::plcPasteFromClipboard);
+	menu.addAction(tr("Paste from the clipboard"), this, &MasterPropertiesWidget::plcPasteFromClipboard);
 
 	menu.exec(m_plc_table->mapToGlobal(pos));
+}
+
+/**
+	@brief MasterPropertiesWidget::elementOf
+	@return the symbol of the row @p qtwi. A free slave of a folio not
+	built yet (lazy folios) has none until now: its folio is built, and
+	only it.
+*/
+Element *MasterPropertiesWidget::elementOf(QTreeWidgetItem *qtwi)
+{
+	Element *element = m_qtwi_hash.value(qtwi);
+	if (!element && m_qtwi_uuid_hash.contains(qtwi) && m_project) {
+		element = m_project->buildSymbol(m_qtwi_uuid_hash.value(qtwi));
+		if (element) {
+			m_qtwi_hash.insert(qtwi, element);
+		}
+	}
+	return element;
+}
+
+/**
+	@brief MasterPropertiesWidget::addUnbuiltSlaves
+	Add to @p items a row for each free slave on a folio not built yet
+	(lazy folios), read from the project database (#1842): filling the
+	list builds no folio. As for a built one, a PLC slave is left out: it
+	links to a PLC master only.
+*/
+void MasterPropertiesWidget::addUnbuiltSlaves(QList<QTreeWidgetItem *> &items)
+{
+	const QList<projectDataBase::FolioSymbol> symbols = m_project->unbuiltSymbols(ElementData::Slave, true);
+	if (symbols.isEmpty()) {
+		return;
+	}
+	QList<QUuid> uuids;
+	for (const auto &symbol : symbols)
+		uuids << symbol.uuid;
+	const QHash<QUuid, projectDataBase::LinkRow> rows = m_project->dataBase()->linkRows(uuids);
+	QHash<QUuid, Diagram *> folios;
+	for (Diagram *folio : m_project->folios())
+		folios.insert(folio->uuid(), folio);
+
+	QSettings settings;
+	const bool folio_label = settings.value(QStringLiteral("genericpanel/folio"), false).toBool();
+		//A definition read once however many symbols draw it
+	QHash<QString, bool> plc_slave;
+	QHash<QString, QIcon> icon;
+	for (const auto &symbol : symbols)
+	{
+		Diagram *diag = folios.value(symbol.folio);
+		if (!diag || !rows.contains(symbol.uuid)) {
+			continue;
+		}
+		if (!plc_slave.contains(symbol.location)) {
+			const ElementsLocation location(symbol.location, m_project);
+			ElementData data;
+			const QDomElement definition = location.xml();
+			if (!definition.isNull()) {
+				data.fromXml(definition);
+			}
+			plc_slave.insert(symbol.location, data.m_slave_type == ElementData::PLCSlave);
+			icon.insert(symbol.location, location.icon());
+		}
+		if (plc_slave.value(symbol.location)) {
+			continue;
+		}
+		auto *qtwi = new QTreeWidgetItem(ui->m_free_tree_widget);
+		qtwi->setIcon(0, icon.value(symbol.location));
+		if (folio_label) {
+			autonum::sequentialNumbers seq;
+			qtwi->setText(1, autonum::AssignVariables::formulaToLabel(
+							 diag->border_and_titleblock.folio(), seq, diag, nullptr));
+		} else {
+			qtwi->setText(1, QString::number(diag->folioIndex() + 1));
+		}
+		qtwi->setText(2, diag->title());
+		qtwi->setText(4, rows.value(symbol.uuid).position);
+		items.append(qtwi);
+		m_qtwi_hash.insert(qtwi, nullptr);
+		m_qtwi_uuid_hash.insert(qtwi, symbol.uuid);
+	}
 }

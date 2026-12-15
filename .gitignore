@@ -1,5 +1,7 @@
 *.snap
 .flatpak-builder
+__pycache__/
+*.pyc
 # Qt build output
 *.user
 /build/
@@ -12,3 +14,4 @@ QElectroTech.tag
 !doc/doc-utils
 /release/
 /JW-QET-Launcher.exe
+ui_*.h

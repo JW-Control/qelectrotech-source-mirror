@@ -17,6 +17,10 @@
 */
 
 #include "elementcollectionitem.h"
+#include "pugixml.hpp"
+
+#include <QCoreApplication>
+#include <QThread>
 
 /**
 	@brief ElementCollectionItem::ElementCollectionItem
@@ -245,6 +249,89 @@ QList<ElementCollectionItem *> ElementCollectionItem::items() const
 	}
 
 	return list;
+}
+
+/**
+	@brief onGuiThread
+	@return true when called from the thread the application lives in.
+	False once the application object is gone: a worker of
+	ElementsCollectionModel::loadCollections() can still be setting up
+	items while the program quits, after the application was destroyed,
+	and it then keeps the values on the item as from any worker thread.
+*/
+static bool onGuiThread()
+{
+	const QCoreApplication *app = QCoreApplication::instance();
+	return app && QThread::currentThread() == app->thread();
+}
+
+/**
+	@brief ElementCollectionItem::setData
+	ElementsCollectionModel::loadCollections() runs setUpData() for every
+	item on worker threads (QtConcurrent::map), while the items are
+	already in the model. QStandardItem::setData() updates the model and
+	emits its dataChanged() signal, which is not safe from a worker
+	thread. So a value set from a worker thread is kept on the item, and
+	the model applies it on the GUI thread with applyDeferredData() once
+	every item is set up. setText(), setFlags(), setToolTip() and setIcon()
+	all end up here.
+	@param value
+	@param role
+*/
+void ElementCollectionItem::setData(const QVariant &value, int role)
+{
+	if (role == Qt::EditRole)
+		role = Qt::DisplayRole;
+
+	if (onGuiThread())
+		QStandardItem::setData(value, role);
+	else
+		m_deferred_data.insert(role, value);
+}
+
+/**
+	@brief ElementCollectionItem::data
+	On a worker thread, a value set by setData() but not applied yet is
+	returned, so setUpData() reads back what it has just set
+	(localName() tests text() for example).
+	@param role
+	@return
+*/
+QVariant ElementCollectionItem::data(int role) const
+{
+	if (role == Qt::EditRole)
+		role = Qt::DisplayRole;
+
+	if (!onGuiThread())
+	{
+		const auto it = m_deferred_data.constFind(role);
+		if (it != m_deferred_data.constEnd())
+			return it.value();
+	}
+	return QStandardItem::data(role);
+}
+
+/**
+	@brief ElementCollectionItem::applyDeferredData
+	Apply the values set from a worker thread, see setData().
+	Must be called on the GUI thread, after the worker is done.
+*/
+void ElementCollectionItem::applyDeferredData()
+{
+	for (auto it = m_deferred_data.constBegin() ; it != m_deferred_data.constEnd() ; ++it)
+		QStandardItem::setData(it.value(), it.key());
+	m_deferred_data.clear();
+}
+
+/**
+	@brief ElementCollectionItem::setKindData
+	Keep the element's kind (its link_type), read from its @a definition,
+	so a list can offer only the symbols that fit (see ElementDialog).
+*/
+void ElementCollectionItem::setKindData(const pugi::xml_node &definition)
+{
+	setData(QString::fromUtf8(definition.attribute("link_type").as_string("simple")),
+		LinkTypeRole);
 }
 
 void setUpData(ElementCollectionItem *eci) {

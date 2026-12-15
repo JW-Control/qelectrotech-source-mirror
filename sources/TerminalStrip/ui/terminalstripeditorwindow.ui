@@ -11,7 +11,7 @@
    </rect>
   </property>
   <property name="windowTitle">
-   <string>Gestionnaire de borniers</string>
+   <string>Terminal manager</string>
   </property>
   <widget class="QWidget" name="centralwidget">
    <layout class="QVBoxLayout" name="verticalLayout">
@@ -51,41 +51,62 @@
    <addaction name="m_add_terminal_strip"/>
    <addaction name="m_remove_terminal"/>
    <addaction name="m_reload"/>
+   <addaction name="m_import_free_terminals"/>
+   <addaction name="m_regroup_terminals"/>
   </widget>
   <action name="m_add_terminal_strip">
    <property name="icon">
-    <iconset resource="../../../qelectrotech.qrc">
-     <normaloff>:/ico/16x16/list-add.png</normaloff>:/ico/16x16/list-add.png</iconset>
+    <iconset theme="list-add"/>
    </property>
    <property name="text">
-    <string>Ajouter un bornier</string>
+    <string>Add a terminal block</string>
    </property>
    <property name="toolTip">
-    <string>Ajouter un bornier au projet</string>
+    <string>Add a terminal strip to the project</string>
    </property>
   </action>
   <action name="m_remove_terminal">
    <property name="icon">
-    <iconset resource="../../../qelectrotech.qrc">
-     <normaloff>:/ico/16x16/list-remove.png</normaloff>:/ico/16x16/list-remove.png</iconset>
+    <iconset theme="list-remove"/>
    </property>
    <property name="text">
-    <string>Supprimer le bornier</string>
+    <string>Remove terminal block</string>
    </property>
    <property name="toolTip">
-    <string>Supprimer le bornier du projet</string>
+    <string>Delete terminal strip from project</string>
    </property>
   </action>
   <action name="m_reload">
    <property name="icon">
-    <iconset resource="../../../qelectrotech.qrc">
-     <normaloff>:/ico/16x16/view-refresh.png</normaloff>:/ico/16x16/view-refresh.png</iconset>
+    <iconset theme="view-refresh"/>
    </property>
    <property name="text">
-    <string>Recharger</string>
+    <string>Reload</string>
    </property>
    <property name="toolTip">
-    <string>Recharger les borniers</string>
+    <string>Reload the terminals</string>
+   </property>
+  </action>
+  <action name="m_import_free_terminals">
+   <property name="icon">
+    <iconset theme="list-add"/>
+   </property>
+   <property name="text">
+    <string>Assign free terminals</string>
+   </property>
+   <property name="toolTip">
+    <string>Add the free terminals to the terminal strips named after their labels ("X1:2" goes to the strip "X1"), creating the strips when needed. Terminals already assigned to a strip are never touched; terminals whose stages continue one another are joined into one block. Asks for confirmation.</string>
+   </property>
+  </action>
+  <action name="m_regroup_terminals">
+   <property name="icon">
+    <iconset theme="start"/>
+   </property>
+   <property name="text">
+    <string>Re-group all terminals</string>
+   </property>
+   <property name="toolTip">
+    <string>Assign the free terminals and also move every terminal whose label prefix or plant and location no longer match its strip. Existing strips are never re-sorted; terminals whose stages continue one another are joined into one block. Asks for confirmation.</string>
    </property>
   </action>
  </widget>

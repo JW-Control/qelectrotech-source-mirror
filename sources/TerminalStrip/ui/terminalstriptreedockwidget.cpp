@@ -18,16 +18,26 @@
 #include "terminalstriptreedockwidget.h"
 #include "ui_terminalstriptreedockwidget.h"
 
-#include "../UndoCommand/addterminaltostripcommand.h"
-#include "../../elementprovider.h"
-#include "../physicalterminal.h"
-#include "../../qeticons.h"
-#include "../../qetproject.h"
-#include "../realterminal.h"
-#include "../../qetgraphicsitem/terminalelement.h"
-#include "../terminalstrip.h"
-#include "../../qetinformation.h"
+#include <TerminalStrip/UndoCommand/addterminaltostripcommand.h>
+#include <elementprovider.h>
+#include <TerminalStrip/physicalterminal.h>
+#include <qeticons.h>
+#include <qetproject.h>
+#include <TerminalStrip/realterminal.h>
+#include <qetgraphicsitem/terminalelement.h>
+#include <TerminalStrip/terminalstrip.h>
+#include <qetinformation.h>
+#include <utils/qetutils.h>
+#include "freeterminalmodel.h"
 
+#include <QApplication>
+#include <QDrag>
+#include <QDropEvent>
+#include "../../diagram.h"
+#include <QBoxLayout>
+#include <QMimeData>
+#include <QToolButton>
+#include <QMouseEvent>
 #include <QUuid>
 
 TerminalStripTreeDockWidget::TerminalStripTreeDockWidget(QETProject *project, QWidget *parent) :
@@ -38,6 +48,40 @@ TerminalStripTreeDockWidget::TerminalStripTreeDockWidget(QETProject *project, QW
     setProject(project);
 
 	ui->m_tree_view->expandRecursively(ui->m_tree_view->rootIndex());
+
+		//Above the tree: fold or unfold it all at once, with the icons of
+		//the theme, or the words where it has none
+	auto buttons_ = new QHBoxLayout();
+	const auto addButton = [this, buttons_](const QString &icon, const QString &text,
+											 const QString &tip, void (TerminalStripTreeDockWidget::*slot)()) {
+		auto button = new QToolButton(ui->dockWidgetContents);
+		const QIcon themed = QIcon::fromTheme(icon);
+		if (themed.isNull()) {
+			button->setText(text);
+		} else {
+			button->setIcon(themed);
+			button->setAutoRaise(true);
+		}
+		button->setToolTip(tip);
+		button->setAccessibleName(text);
+		connect(button, &QToolButton::clicked, this, slot);
+		buttons_->addWidget(button);
+	};
+	addButton(QStringLiteral("expand-all"), tr("Expand all"),
+			  tr("Unfold every plant, location and terminal strip of the tree"),
+			  &TerminalStripTreeDockWidget::expandAll);
+	addButton(QStringLiteral("collapse-all"), tr("Collapse all"),
+			  tr("Fold every plant, location and terminal strip of the tree"),
+			  &TerminalStripTreeDockWidget::collapseAll);
+	buttons_->addStretch();
+	if (auto box = qobject_cast<QBoxLayout *>(ui->dockWidgetContents->layout()))
+		box->insertLayout(0, buttons_);
+
+		//Free terminals are dragged from this tree or from the free terminal
+		//table and dropped on a strip. The tree items themselves never move,
+		//the tree is rebuilt from the project after the drop.
+	ui->m_tree_view->viewport()->setAcceptDrops(true);
+	ui->m_tree_view->viewport()->installEventFilter(this);
 }
 
 TerminalStripTreeDockWidget::~TerminalStripTreeDockWidget()
@@ -62,7 +106,9 @@ void TerminalStripTreeDockWidget::setProject(QETProject *project)
     }
     m_project = project;
     if (m_project) {
-        m_project_destroy_connection = connect(m_project, &QObject::destroyed, [this](){
+            //`this` as context: this dock can be deleted before the project
+            //(with the editor window that owns it), and the connection must go with it
+        m_project_destroy_connection = connect(m_project, &QObject::destroyed, this, [this](){
             this->m_current_strip.clear();
             this->reload();
         });
@@ -77,6 +123,23 @@ void TerminalStripTreeDockWidget::setProject(QETProject *project)
 void TerminalStripTreeDockWidget::reload()
 {
 	auto current_ = m_current_strip;
+	const bool free_current = m_current_is_free_terminal;
+
+		//What was folded stays folded: a move into a strip does not unfold
+		//every strip again
+	if (m_built_once) {
+		m_expanded.clear();
+		QList<QTreeWidgetItem *> stack;
+		for (int i = 0; i < ui->m_tree_view->topLevelItemCount(); ++i)
+			stack << ui->m_tree_view->topLevelItem(i);
+		while (!stack.isEmpty()) {
+			QTreeWidgetItem *item = stack.takeLast();
+			if (item->isExpanded())
+				m_expanded << itemKey(item);
+			for (int i = 0; i < item->childCount(); ++i)
+				stack << item->child(i);
+		}
+	}
 
 	ui->m_tree_view->clear();
 	m_item_strip_H.clear();
@@ -91,13 +154,67 @@ void TerminalStripTreeDockWidget::reload()
 
 	buildTree();
 
-	ui->m_tree_view->expandRecursively(ui->m_tree_view->rootIndex());
+	if (!m_built_once) {
+		ui->m_tree_view->expandRecursively(ui->m_tree_view->rootIndex());
+		m_built_once = m_project;
+	} else {
+		QList<QTreeWidgetItem *> stack;
+		for (int i = 0; i < ui->m_tree_view->topLevelItemCount(); ++i)
+			stack << ui->m_tree_view->topLevelItem(i);
+		while (!stack.isEmpty()) {
+			QTreeWidgetItem *item = stack.takeLast();
+			item->setExpanded(m_expanded.contains(itemKey(item)));
+			for (int i = 0; i < item->childCount(); ++i)
+				stack << item->child(i);
+		}
+	}
 
-		//Reselect the tree widget item of the current edited strip
+		//Reselect the tree widget item of the current edited strip, or the
+		//independent terminals
    auto item = m_item_strip_H.key(current_);
    if (item) {
 	   ui->m_tree_view->setCurrentItem(item);
+   } else if (free_current && ui->m_tree_view->topLevelItemCount() > 1) {
+	   ui->m_tree_view->setCurrentItem(ui->m_tree_view->topLevelItem(1));
    }
+}
+
+/**
+ * @brief TerminalStripTreeDockWidget::itemKey
+ * @return what tells @a item apart over a reload of the tree: its kind
+ * and the texts of the items from the top down to it, or the uuid of a
+ * strip
+ */
+QString TerminalStripTreeDockWidget::itemKey(const QTreeWidgetItem *item) const
+{
+	if (item->type() == Strip)
+		return QStringLiteral("strip:") + item->data(0, UUID_USER_ROLE).toString();
+	QStringList path;
+	for (const QTreeWidgetItem *i = item; i; i = i->parent())
+		path.prepend(i->text(0));
+	return QString::number(item->type()) + QLatin1Char(':') + path.join(QChar(0x1f));
+}
+
+void TerminalStripTreeDockWidget::expandAll() {
+	ui->m_tree_view->expandAll();
+}
+
+void TerminalStripTreeDockWidget::collapseAll()
+{
+		//The project and the independent terminals stay open: everything
+		//below them folds
+	ui->m_tree_view->collapseAll();
+	for (int i = 0; i < ui->m_tree_view->topLevelItemCount(); ++i)
+		ui->m_tree_view->topLevelItem(i)->setExpanded(i == 0);
+}
+
+/**
+ * @brief TerminalStripTreeDockWidget::currentIsFreeTerminals
+ * @return true when the independent terminals, or one of them, are
+ * selected: the table of the independent terminals shows
+ */
+bool TerminalStripTreeDockWidget::currentIsFreeTerminals() const {
+	return m_current_is_free_terminal;
 }
 
 /**
@@ -191,6 +308,7 @@ void TerminalStripTreeDockWidget::on_m_tree_view_currentItemChanged(QTreeWidgetI
 	Q_UNUSED(previous)
 
 	if (!current) {
+		m_current_is_free_terminal = false;
 		setCurrentStrip(nullptr);
 		return;
 	}
@@ -200,6 +318,9 @@ void TerminalStripTreeDockWidget::on_m_tree_view_currentItemChanged(QTreeWidgetI
 	const auto current_type{current->type()};
 	if (current_type == Strip) {
 		strip_ = m_item_strip_H.value(current);
+	}
+	else if (current_type == FreeTerminal) {
+		current_is_free = true;
 	}
 	else if (current_type == Terminal && current->parent())
 	{
@@ -211,11 +332,12 @@ void TerminalStripTreeDockWidget::on_m_tree_view_currentItemChanged(QTreeWidgetI
 		}
 	}
 
-	if (strip_ != m_current_strip) {
-		setCurrentStrip(strip_);
-	} else if (current_is_free != m_current_is_free_terminal) {
+		//The flag must follow every selection change, or a reload of the tree
+		//(e.g. after moving a free terminal) leaves it stale and the next
+		//click on a free terminal shows nothing (#1306)
+	if (strip_ != m_current_strip || current_is_free != m_current_is_free_terminal) {
 		m_current_is_free_terminal = current_is_free;
-		emit currentStripChanged(nullptr);
+		setCurrentStrip(strip_);
 	}
 }
 
@@ -230,18 +352,18 @@ void TerminalStripTreeDockWidget::buildTree()
 
 	auto title_ = m_project->title();
 	if (title_.isEmpty()) {
-		title_ = tr("Projet sans titre");
+		title_ = tr("Untitled project");
 	}
 
 	QStringList strl{title_};
 	new QTreeWidgetItem(ui->m_tree_view, strl, Root);
 
-	QStringList ftstrl(tr("Bornes indépendante"));
+	QStringList ftstrl(tr("Independent terminals"));
 	new QTreeWidgetItem(ui->m_tree_view, ftstrl, FreeTerminal);
 
 	auto ts_vector = m_project->terminalStrip();
 	std::sort(ts_vector.begin(), ts_vector.end(), [](TerminalStrip *a, TerminalStrip *b) {
-		return a->name() < b->name();
+		return QETUtils::naturalLessThan(a->name(), b->name());
 	});
 
 	for (const auto &ts : std::as_const(ts_vector)) {
@@ -330,7 +452,7 @@ QTreeWidgetItem* TerminalStripTreeDockWidget::addTerminalStrip(TerminalStrip *te
 void TerminalStripTreeDockWidget::addFreeTerminal()
 {
 	ElementProvider ep(m_project);
-	auto vector_ = ep.freeTerminal();
+	auto vector_ = ep.freeTerminalBlocks();
 
 	if (vector_.isEmpty()) {
 		return;
@@ -339,9 +461,9 @@ void TerminalStripTreeDockWidget::addFreeTerminal()
 		//Sort the terminal element by label
 	std::sort(vector_.begin(), vector_.end(), [](TerminalElement *a, TerminalElement *b)
 	{
-		return a->elementData().m_informations.value(QETInformation::ELMT_LABEL).toString()
-				<
-				b->elementData().m_informations.value(QETInformation::ELMT_LABEL).toString();
+		return QETUtils::naturalLessThan(
+					a->elementData().m_informations.value(QETInformation::ELMT_LABEL).toString(),
+					b->elementData().m_informations.value(QETInformation::ELMT_LABEL).toString());
 	});
 
 	auto free_terminal_item = ui->m_tree_view->topLevelItem(1);
@@ -349,7 +471,13 @@ void TerminalStripTreeDockWidget::addFreeTerminal()
 	for (const auto terminal : std::as_const(vector_))
 	{
 		QUuid uuid_ = terminal->uuid();
-		QStringList strl{terminal->actualLabel()};
+			//One without a label says what and where it is
+		QString text_ = terminal->actualLabel();
+		if (text_.isEmpty()) {
+			const int folio_ = terminal->diagram() ? terminal->diagram()->folioIndex() + 1 : 0;
+			text_ = tr("(no label) %1, folio %2").arg(terminal->name()).arg(folio_);
+		}
+		QStringList strl{text_};
 		auto item = new QTreeWidgetItem(free_terminal_item, strl, Terminal);
 		item->setData(0, UUID_USER_ROLE, uuid_.toString());
 		item->setIcon(0, QET::Icons::ElementTerminal);
@@ -362,4 +490,153 @@ void TerminalStripTreeDockWidget::setCurrentStrip(TerminalStrip *strip)
 {
 	m_current_strip = strip;
 	emit currentStripChanged(strip);
+}
+
+/**
+ * @brief TerminalStripTreeDockWidget::setDropCheck
+ * @param check : called before accepting a drop of free terminals,
+ * a drop is refused when it returns false.
+ */
+void TerminalStripTreeDockWidget::setDropCheck(std::function<bool ()> check) {
+	m_drop_check = check;
+}
+
+/**
+ * @brief TerminalStripTreeDockWidget::eventFilter
+ * Drag a free terminal of the tree, and drop free terminals
+ * (from the tree or from the free terminal table) on a strip.
+ */
+bool TerminalStripTreeDockWidget::eventFilter(QObject *watched, QEvent *event)
+{
+	if (watched != ui->m_tree_view->viewport()) {
+		return QDockWidget::eventFilter(watched, event);
+	}
+
+	switch (event->type())
+	{
+		case QEvent::MouseButtonPress:
+		{
+			auto me = static_cast<QMouseEvent *>(event);
+			m_drag_uuid = QUuid();
+			auto item = ui->m_tree_view->itemAt(me->pos());
+			if (me->button() == Qt::LeftButton
+				&& item
+				&& item->type() == Terminal
+				&& item->parent()
+				&& item->parent()->type() == FreeTerminal)
+			{
+				m_drag_start_pos = me->pos();
+				m_drag_uuid = item->data(0, UUID_USER_ROLE).toUuid();
+			}
+			break;
+		}
+		case QEvent::MouseMove:
+		{
+			auto me = static_cast<QMouseEvent *>(event);
+			if (!m_drag_uuid.isNull()
+				&& (me->buttons() & Qt::LeftButton)
+				&& (me->pos() - m_drag_start_pos).manhattanLength() >= QApplication::startDragDistance())
+			{
+				auto drag = new QDrag(ui->m_tree_view);
+				drag->setMimeData(FreeTerminalModel::mimeDataForUuids({m_drag_uuid}));
+				drag->setPixmap(QET::Icons::ElementTerminal.pixmap(16, 16));
+				m_drag_uuid = QUuid();
+				drag->exec(Qt::CopyAction);
+				return true;
+			}
+			break;
+		}
+		case QEvent::DragEnter:
+		{
+				//Accepted wherever it enters, or no DragMove follows to reach a strip
+			auto de = static_cast<QDragEnterEvent *>(event);
+			if (!freeTerminals(de->mimeData()).isEmpty()) {
+				de->acceptProposedAction();
+			} else {
+				de->ignore();
+			}
+			return true;
+		}
+		case QEvent::DragMove:
+		{
+			auto de = static_cast<QDragMoveEvent *>(event);
+			if (dropAllowed(de->mimeData(), de->position().toPoint())) {
+				de->acceptProposedAction();
+			} else {
+				de->ignore();
+			}
+			return true;
+		}
+		case QEvent::Drop:
+		{
+			auto de = static_cast<QDropEvent *>(event);
+			const auto pos = de->position().toPoint();
+			if (!dropAllowed(de->mimeData(), pos)) {
+				de->ignore();
+				return true;
+			}
+			auto strip = stripAt(pos);
+			const auto terminals = freeTerminals(de->mimeData());
+			de->acceptProposedAction();
+
+				//The command rebuilds the tree (TerminalStrip::orderChanged)
+			m_project->undoStack()->push(new AddTerminalToStripCommand(terminals, strip));
+			setSelectedStrip(strip);
+			return true;
+		}
+		default:
+			break;
+	}
+
+	return QDockWidget::eventFilter(watched, event);
+}
+
+/**
+ * @brief TerminalStripTreeDockWidget::stripAt
+ * @param pos : position in the viewport of the tree
+ * @return the strip of the item at @a pos, the item being the strip
+ * or one of its terminals, or nullptr.
+ */
+TerminalStrip *TerminalStripTreeDockWidget::stripAt(const QPoint &pos) const
+{
+	auto item = ui->m_tree_view->itemAt(pos);
+	if (item && item->type() == Terminal) {
+		item = item->parent();
+	}
+	if (item && item->type() == Strip) {
+		return m_item_strip_H.value(item);
+	}
+	return nullptr;
+}
+
+/**
+ * @brief TerminalStripTreeDockWidget::freeTerminals
+ * @param mime_data
+ * @return the free terminals carried by @a mime_data
+ * which are still free in the project.
+ */
+QVector<QSharedPointer<RealTerminal>> TerminalStripTreeDockWidget::freeTerminals(const QMimeData *mime_data) const
+{
+	QVector<QSharedPointer<RealTerminal>> terminals;
+	for (const auto &uuid : FreeTerminalModel::uuidsFromMimeData(mime_data))
+	{
+		const auto real_t = m_uuid_terminal_H.value(uuid);
+		if (real_t && !real_t->parentStrip() && !terminals.contains(real_t)) {
+			terminals.append(real_t);
+		}
+	}
+	return terminals;
+}
+
+/**
+ * @brief TerminalStripTreeDockWidget::dropAllowed
+ * @return true if @a mime_data carries free terminals
+ * and there is a strip at @a pos to drop them in.
+ */
+bool TerminalStripTreeDockWidget::dropAllowed(const QMimeData *mime_data, const QPoint &pos) const
+{
+	return m_project
+			&& stripAt(pos)
+			&& !freeTerminals(mime_data).isEmpty()
+			&& (!m_drop_check || m_drop_check());
 }

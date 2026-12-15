@@ -17,12 +17,12 @@
 */
 #include "partpolygon.h"
 
-#include "../../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../../QetGraphicsItemModeler/qetgraphicshandleritem.h"
-#include "../../QetGraphicsItemModeler/qetgraphicshandlerutility.h"
-#include "../../qeticons.h"
-#include "../elementscene.h"
-#include "../ui/qetelementeditor.h"
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <QetGraphicsItemModeler/qetgraphicshandleritem.h>
+#include <QetGraphicsItemModeler/qetgraphicshandlerutility.h>
+#include <qeticons.h>
+#include <editor/elementscene.h>
+#include <editor/ui/qetelementeditor.h>
 
 /**
 	@brief PartPolygon::PartPolygon
@@ -35,10 +35,10 @@ PartPolygon::PartPolygon(QETElementEditor *editor, QGraphicsItem *parent) :
 	m_closed(false),
 	m_undo_command(nullptr)
 {
-	m_insert_point = new QAction(tr("Ajouter un point"), this);
+	m_insert_point = new QAction(tr("Add a point"), this);
 	m_insert_point->setIcon(QET::Icons::Add);
 	connect(m_insert_point, &QAction::triggered, this, &PartPolygon::insertPoint);
-	m_remove_point = new QAction(tr("Supprimer ce point"), this);
+	m_remove_point = new QAction(tr("Delete this point"), this);
 	m_remove_point->setIcon(QET::Icons::Remove);
 	connect(m_remove_point, &QAction::triggered, this, &PartPolygon::removePoint);
 }
@@ -307,10 +307,10 @@ qreal PartPolygon::rotation() const {
 	return qRound(m_rot * 100.0) / 100.0;
 }
 
-void PartPolygon::flip() {
+void PartPolygon::flip(qreal axis_y) {
 	for (auto &pt : m_polygon) {
 		pt = mapToScene(pt.x(), pt.y());
-		pt = QPointF(pt.x(), (-1) * pt.y());
+		pt = QPointF(pt.x(), 2 * axis_y - pt.y());
 		pt = mapFromScene(pt.x(), pt.y());
 	}
 	setPolygon(m_polygon);
@@ -319,10 +319,10 @@ void PartPolygon::flip() {
 	emit polygonChanged();
 }
 
-void PartPolygon::mirror() {
+void PartPolygon::mirror(qreal axis_x) {
 	for (auto &pt : m_polygon) {
 		pt = mapToScene(pt.x(), pt.y());
-		pt = QPointF((-1) * pt.x(), pt.y());
+		pt = QPointF(2 * axis_x - pt.x(), pt.y());
 		pt = mapFromScene(pt.x(), pt.y());
 	}
 	setPolygon(m_polygon);
@@ -449,7 +449,7 @@ void PartPolygon::handlerMousePressEvent(QetGraphicsHandlerItem *qghi, QGraphics
 	Q_UNUSED(event);
 
 	m_undo_command = new QPropertyUndoCommand(this, "polygon", QVariant(m_polygon));
-	m_undo_command->setText(tr("Modifier un polygone"));
+	m_undo_command->setText(tr("Change a polygon"));
 }
 
 /**
@@ -532,7 +532,7 @@ void PartPolygon::insertPoint()
 	if(new_polygon != m_polygon)
 	{
 			//Wrap the undo for avoid to merge the undo commands when user add several points.
-		QUndoCommand *undo = new QUndoCommand(tr("Ajouter un point à un polygone"));
+		QUndoCommand *undo = new QUndoCommand(tr("Add a point to a polygon"));
 		new QPropertyUndoCommand(this, "polygon", m_polygon, new_polygon, undo);
 		elementScene()->undoStack().push(undo);
 	}
@@ -565,7 +565,7 @@ void PartPolygon::removePoint()
 		polygon.removeAt(index);
 
 			//Wrap the undo for avoid to merge the undo commands when user add several points.
-		QUndoCommand *undo = new QUndoCommand(tr("Supprimer un point d'un polygone"));
+		QUndoCommand *undo = new QUndoCommand(tr("Delete a point from a polygon"));
 		new QPropertyUndoCommand(this, "polygon", this->polygon(), polygon, undo);
 		elementScene()->undoStack().push(undo);
 	}

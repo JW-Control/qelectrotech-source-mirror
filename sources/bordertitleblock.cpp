@@ -17,7 +17,11 @@
 */
 #include "bordertitleblock.h"
 
+#include "autoNum/assignvariables.h"
+#include "bordercelllabels.h"
 #include "createdxf.h"
+#include "dxfexport.h"
+#include <drawinglayers/drawinglayers.h>
 #include "diagram.h"
 #include "diagramposition.h"
 #include "math.h"
@@ -25,10 +29,16 @@
 #include "qetversion.h"
 #include "titleblocktemplate.h"
 #include "titleblocktemplaterenderer.h"
+#include "projectorigin.h"
 
+#include "diagram.h"
+#include "qetproject.h"
+#include "dataBase/projectdatabase.h"
+#include "utils/qetsettings.h"
 
 #include <QLocale>
 #include <QPainter>
+#include <QRegularExpression>
 #include <utility>
 
 #define MIN_COLUMN_COUNT 3
@@ -54,12 +64,6 @@ BorderTitleBlock::BorderTitleBlock(QObject *parent) :
 	// at first, the internal titleblock template renderer uses the default titleblock template
 	m_titleblock_template_renderer = new TitleBlockTemplateRenderer(this);
 	m_titleblock_template_renderer -> setTitleBlockTemplate(QETApp::defaultTitleBlockTemplate());
-
-	// disable the QPicture-based cache from Qt 4.8 to avoid rendering errors and crashes
-#if QT_VERSION < QT_VERSION_CHECK(4, 8, 0)	// ### Qt 6: remove
-#else
-	m_titleblock_template_renderer -> setUseCache(false);
-#endif
 
 	// dimensions par defaut du schema
 	importBorder(BorderProperties());
@@ -87,16 +91,63 @@ BorderTitleBlock::~BorderTitleBlock()
 */
 QRectF BorderTitleBlock::titleBlockRect() const
 {
-	if (m_edge == Qt::BottomEdge)
-		return QRectF(diagram_rect_.bottomLeft(),
-			      QSize(diagram_rect_.width(),
-				    m_titleblock_template_renderer -> height()
-				    ));
-	else
-		return QRectF(diagram_rect_.topRight(),
-			      QSize(m_titleblock_template_renderer -> height(),
-				    diagram_rect_.height()
-				    ));
+	if (m_edge == Qt::BottomEdge){
+		// we get the reference point lower left corner of the work area
+		qreal x = diagram_rect_.bottomLeft().x();
+		qreal y = diagram_rect_.bottomLeft().y();
+		qreal w = diagram_rect_.width();
+		qreal h = m_titleblock_template_renderer -> height();
+		Qt::Alignment align = titleBlockTemplateAlign();
+		// if the alignment is along the bottom edge, raise the reference point to the height of the stamp and reduce it by the width of the ruler
+		if(align.testFlag(Qt::AlignBottom)){
+			y -= h;
+			if (display_rows_){
+				x += rows_header_width_;
+				w -= rows_header_width_;
+			}
+		}
+		qreal wb = m_titleblock_template_renderer -> titleBlockTemplate() -> width(qRound(w));
+		qreal dw = w - wb;
+		// align with the sheet border
+		if (align.testFlag(Qt::AlignCenter) || align.testFlag(Qt::AlignHCenter)){
+			x += dw/2;
+			w = wb;
+		}else if (align.testFlag(Qt::AlignRight)){
+			x += dw;
+			w = wb;
+		}else if (align.testFlag(Qt::AlignLeft)){
+			w = wb;
+		}
+		return QRectF(QPointF(x,y), QSize(w, h));
+	}else{
+		// we get the reference point lower left corner of the work area
+		qreal x = diagram_rect_.topRight().x();
+		qreal y = diagram_rect_.topRight().y();
+		qreal w = m_titleblock_template_renderer -> height();
+		qreal h = diagram_rect_.height();
+		Qt::Alignment align = titleBlockTemplateAlign();
+		// If aligning to the bottom edge, shift the reference point to the left by the height of the stamp, and lower its value by the height of the ruler.
+		if(align.testFlag(Qt::AlignBottom)){
+			x -= w;
+			if (display_columns_){
+				y += columns_header_height_;
+				h -= columns_header_height_;
+			}
+		}
+		qreal hb = m_titleblock_template_renderer -> titleBlockTemplate() -> width(qRound(h));
+		qreal dh = h - hb;
+		// align with the sheet border
+		if (align.testFlag(Qt::AlignCenter) || align.testFlag(Qt::AlignHCenter)){
+			y += dh/2;
+			h = hb;
+		}else if (align.testFlag(Qt::AlignRight)){
+			h = hb;
+		}else if (align.testFlag(Qt::AlignLeft)){
+			y += dh;
+			h = hb;
+		}
+		return QRectF(QPointF(x,y), QSize(w, h));
+	}
 }
 
 /**
@@ -106,6 +157,26 @@ QRectF BorderTitleBlock::titleBlockRect() const
 DiagramContext BorderTitleBlock::titleblockInformation() const
 {
 	return m_titleblock_template_renderer->context();
+}
+
+/**
+	@brief BorderTitleBlock::shownTitleblockInformation
+	@return the title block's fields as drawn: in the project's active
+	language, where titleblockInformation() keeps the words as written
+*/
+DiagramContext BorderTitleBlock::shownTitleblockInformation() const
+{
+	return m_titleblock_template_renderer->shownContext();
+}
+
+/**
+	@brief BorderTitleBlock::setLanguages
+	@param languages : the project's texts in other languages, which must
+	outlive this title block
+*/
+void BorderTitleBlock::setLanguages(const ProjectLanguages *languages)
+{
+	m_titleblock_template_renderer->setLanguages(languages);
 }
 
 /**
@@ -123,14 +194,12 @@ DiagramContext BorderTitleBlock::titleblockInformation() const
 QRectF BorderTitleBlock::titleBlockRectForQPainter() const
 {
 	//Rect at bottom have same position and dimension of displayed rect
+	QRectF titleblock = titleBlockRect();
 	if (m_edge == Qt::BottomEdge)
 		return titleBlockRect();
 	else
-		return QRectF (diagram_rect_.bottomRight(),
-			       QSize(diagram_rect_.height(),
-				     m_titleblock_template_renderer -> height()
-				     ));
-
+		return QRectF(titleblock.bottomLeft(),
+			       QSize(titleblock.height(), titleblock.width()));
 }
 
 /**
@@ -202,6 +271,29 @@ QRectF BorderTitleBlock::insideBorderRect() const
 	display_columns_ ? top += columns_header_height_ : height += columns_header_height_;
 
 	return QRectF (left, top, width, height);
+}
+
+/**
+	@brief BorderTitleBlock::cellsTopLeft
+	Where convertPosition() and cellRect() start counting the cells.
+	By default the top left of insideBorderRect(), as before.
+	With QetSettings::cellFromDrawnHeaders() on, the top left of the
+	first cell as draw() paints it: draw() puts the column headers after
+	the row header width and the row headers after the column header
+	height even when that header is hidden (CellRuler does the same, see
+	cellruler.cpp), while insideBorderRect() then starts without it.
+	Counting from insideBorderRect() gives the next column (row) in the
+	last header width (height) of each one.
+	@return the point the cells are counted from, in scene coordinate
+*/
+QPointF BorderTitleBlock::cellsTopLeft() const
+{
+	QPointF top_left = insideBorderRect().topLeft();
+	if (QetSettings::cellFromDrawnHeaders()) {
+		if (!display_rows_)    top_left.rx() += rows_header_width_;
+		if (!display_columns_) top_left.ry() += columns_header_height_;
+	}
+	return top_left;
 }
 
 /**
@@ -285,26 +377,153 @@ void BorderTitleBlock::borderFromXml(const QDomElement &xml_elmt) {
 	@return the properties of the titleblock
 	\~French les proprietes du cartouches
 */
-TitleBlockProperties BorderTitleBlock::exportTitleBlock()
+TitleBlockProperties BorderTitleBlock::exportTitleBlock() const
+{
+	return current();
+}
+
+/**
+	@brief BorderTitleBlock::localTitleBlock
+	@return the properties of the titleblock this object holds itself,
+	whether or not its folio is placed in a project
+*/
+TitleBlockProperties BorderTitleBlock::localTitleBlock() const
 {
 	TitleBlockProperties ip;
 
-	ip.author = author();
-	ip.date = date();
-	ip.title = title();
-	ip.filename = fileName();
-	ip.plant = plant();
-	ip.locmach = locmach();
-	ip.indexrev = indexrev();
-	ip.version = version();
-	ip.folio = folio();
+	ip.author = btb_author_;
+	ip.date = btb_date_;
+	ip.useDate = btb_useDate_;
+	ip.title = btb_title_;
+	ip.filename = btb_filename_;
+	ip.plant = btb_plant_;
+	ip.locmach = btb_locmach_;
+	ip.folio_group = btb_folio_group_;
+	ip.folio_subgroup = btb_folio_subgroup_;
+	ip.higher_plant = btb_higher_plant_;
+	ip.higher_location = btb_higher_location_;
+	ip.document_kind = btb_document_kind_;
+	ip.indexrev = btb_indexrev_;
+	ip.version = btb_version_;
+	ip.folio = btb_folio_;
 	ip.template_name = titleBlockTemplateName();
 	ip.display_at = m_edge;
-	ip.auto_page_num = autoPageNum();
+	ip.auto_page_num = btb_auto_page_num_;
 	ip.context = additional_fields_;
 	ip.collection = QET::QetCollection::Embedded;
 
 	return(ip);
+}
+
+/**
+	@brief BorderTitleBlock::current
+	@return the properties of the titleblock: for a folio placed in a
+	project the project's store holds them, for any other this object's
+	own copy.
+*/
+TitleBlockProperties BorderTitleBlock::current() const
+{
+	if (const TitleBlockProperties *s = stored())
+		return *s;
+	return localTitleBlock();
+}
+
+/**
+	@brief BorderTitleBlock::stored
+	@return the properties the project's store holds for this titleblock's
+	folio, or nullptr if it is not placed. Read at once: the getters use it
+	field by field, as label formulas ask for the folio and title of every
+	symbol's folio, and copying the whole properties each time costs.
+*/
+const TitleBlockProperties *BorderTitleBlock::stored() const
+{
+	if (projectDataBase *store = placedStore())
+		return store->storedFolioTitleBlock(m_owner_folio->uuid());
+	return nullptr;
+}
+
+/**
+	@brief BorderTitleBlock::storedBorder
+	@return the properties the project's store holds for this folio's
+	border, or nullptr if it is not placed.
+*/
+const BorderProperties *BorderTitleBlock::storedBorder() const
+{
+	if (projectDataBase *store = placedStore())
+		return store->storedFolioBorder(m_owner_folio->uuid());
+	return nullptr;
+}
+
+/**
+	@brief BorderTitleBlock::storedFolioNumber
+	@param index set to the stored folio index, when found
+	@param total set to the stored folio total, when found
+	@return whether the project's store holds a number for this folio
+*/
+bool BorderTitleBlock::storedFolioNumber(int *index, int *total) const
+{
+	if (projectDataBase *store = placedStore())
+		return store->storedFolioNumber(m_owner_folio->uuid(), index, total);
+	return false;
+}
+
+/**
+	@brief BorderTitleBlock::setOwnerFolio
+	@param folio : the folio this border and title block belongs to
+*/
+void BorderTitleBlock::setOwnerFolio(Diagram *folio)
+{
+	m_owner_folio = folio;
+}
+
+/**
+	@brief BorderTitleBlock::placedStore
+	@return the project database holding this titleblock's properties, or
+	nullptr if its folio is not placed in a project
+*/
+projectDataBase *BorderTitleBlock::placedStore() const
+{
+	QETProject *project = m_owner_folio ? m_owner_folio->project() : nullptr;
+	projectDataBase *store = project ? project->dataBase() : nullptr;
+	return store && store->placedFolio(m_owner_folio->uuid()) == m_owner_folio
+			? store : nullptr;
+}
+
+/**
+	@brief BorderTitleBlock::storeTitleBlock
+	Write this titleblock's properties to its project's store, once its
+	folio is placed: every change of them comes through here.
+*/
+void BorderTitleBlock::storeTitleBlock()
+{
+	if (projectDataBase *store = placedStore())
+		store->storeFolioTitleBlock(m_owner_folio->uuid(), localTitleBlock());
+}
+
+/**
+	@brief BorderTitleBlock::storeBorder
+	Write this folio's border properties to its project's store, once its
+	folio is placed: every change of them comes through here.
+*/
+void BorderTitleBlock::storeBorder()
+{
+	if (projectDataBase *store = placedStore())
+		store->storeFolioBorder(m_owner_folio->uuid(), exportBorder());
+}
+
+/**
+	@brief BorderTitleBlock::storeFolioNumber
+	Write this folio's index and total to its project's store, once its
+	folio is placed: every change of them comes through here.
+*/
+void BorderTitleBlock::storeFolioNumber()
+{
+	//Read the members directly, not the getters: the getters check the
+	//store first, which this call is about to update -- going through
+	//them here would echo back the old stored value instead of the new
+	//one, the same trap storeBorder() avoids with exportBorder().
+	if (projectDataBase *store = placedStore())
+		store->storeFolioNumber(m_owner_folio->uuid(), folio_index_, folio_total_);
 }
 
 /**
@@ -315,9 +534,15 @@ void BorderTitleBlock::importTitleBlock(const TitleBlockProperties &ip)
 {
 	btb_author_ = ip.author;
 	btb_date_ = ip.date;
+	btb_useDate_ = ip.useDate;
 	btb_filename_ = ip.filename;
 	btb_plant_ = ip.plant;
 	btb_locmach_ = ip.locmach;
+	btb_folio_group_ = ip.folio_group;
+	btb_folio_subgroup_ = ip.folio_subgroup;
+	btb_higher_plant_ = ip.higher_plant;
+	btb_higher_location_ = ip.higher_location;
+	btb_document_kind_ = ip.document_kind;
 	btb_indexrev_ = ip.indexrev;
 	btb_version_ = QetVersion::displayedVersion();
 	btb_auto_page_num_ = ip.auto_page_num;
@@ -336,6 +561,7 @@ void BorderTitleBlock::importTitleBlock(const TitleBlockProperties &ip)
 	// through setFolioData(),
 	// which in turn calls updateDiagramContextForTitleBlock().
 	emit(needTitleBlockTemplate(ip.template_name));
+	storeTitleBlock();
 	emit informationChanged();
 }
 
@@ -346,15 +572,19 @@ void BorderTitleBlock::importTitleBlock(const TitleBlockProperties &ip)
 */
 BorderProperties BorderTitleBlock::exportBorder()
 {
+		//Read the members directly, not the getters: a folio placed in a
+		//project reads those back from the store, which storeBorder() is
+		//about to update from this very value -- going through them here
+		//would echo back the old stored value instead of the new one.
 	BorderProperties bp;
-	bp.columns_count = columnsCount();
-	bp.columns_width = columnsWidth();
-	bp.columns_header_height = columnsHeaderHeight();
-	bp.display_columns = columnsAreDisplayed();
-	bp.rows_count = rowsCount();
-	bp.rows_height = rowsHeight();
-	bp.rows_header_width = rowsHeaderWidth();
-	bp.display_rows = rowsAreDisplayed();
+	bp.columns_count = columns_count_;
+	bp.columns_width = columns_width_;
+	bp.columns_header_height = columns_header_height_;
+	bp.display_columns = display_columns_;
+	bp.rows_count = rows_count_;
+	bp.rows_height = rows_height_;
+	bp.rows_header_width = rows_header_width_;
+	bp.display_rows = display_rows_;
 	return(bp);
 }
 
@@ -394,6 +624,7 @@ void BorderTitleBlock::setTitleBlockTemplate(
 		const TitleBlockTemplate *titleblock_template) {
 	m_titleblock_template_renderer -> setTitleBlockTemplate(
 				titleblock_template);
+	storeTitleBlock();
 }
 
 /**
@@ -407,15 +638,23 @@ QString BorderTitleBlock::titleBlockTemplateName() const
 }
 
 /**
+	@brief BorderTitleBlock::titleBlockTemplateAlign
+	@return Alignment of the template used for rendering the title block.
+*/
+Qt::Alignment BorderTitleBlock::titleBlockTemplateAlign() const
+{
+	return(m_titleblock_template_renderer -> titleBlockTemplate() -> align());
+}
+
+/**
 	@brief BorderTitleBlock::titleBlockTemplateChanged
 	This slot may be used to inform this class that the given title block
 	template has changed.
-	The title block-dedicated rendering cache will thus be flushed.
 	@param template_name : Name of the title block template that has changed
 */
 void BorderTitleBlock::titleBlockTemplateChanged(const QString &template_name) {
 	if (titleBlockTemplateName() != template_name) return;
-	m_titleblock_template_renderer -> invalidateRenderedTemplate();
+	m_titleblock_template_renderer -> invalidateCache();
 }
 
 /**
@@ -459,7 +698,10 @@ void BorderTitleBlock::displayTitleBlock(bool di) {
 void BorderTitleBlock::displayColumns(bool dc) {
 	bool change = (dc != display_columns_);
 	display_columns_ = dc;
-	if (change) emit(displayChanged());
+	if (change) {
+		storeBorder();
+		emit(displayChanged());
+	}
 }
 
 /**
@@ -470,7 +712,10 @@ void BorderTitleBlock::displayColumns(bool dc) {
 void BorderTitleBlock::displayRows(bool dr) {
 	bool change = (dr != display_rows_);
 	display_rows_ = dr;
-	if (change) emit(displayChanged());
+	if (change) {
+		storeBorder();
+		emit(displayChanged());
+	}
 }
 
 /**
@@ -486,6 +731,99 @@ void BorderTitleBlock::displayBorder(bool db) {
 	bool change = (db != display_border_);
 	display_border_  = db;
 	if (change) emit(displayChanged());
+}
+
+/**
+	@brief BorderTitleBlock::origin
+	@return the corner the cells are counted from: the project's, or the one
+	given to setOrigin() for a border that belongs to no built folio.
+*/
+ProjectOrigin::Mode BorderTitleBlock::origin() const
+{
+	if (m_owner_folio && m_owner_folio->project())
+		return m_owner_folio->project()->origin();
+	return m_origin;
+}
+
+/**
+	@brief BorderTitleBlock::setOrigin
+	For a border that belongs to no folio (one read from a project file);
+	a folio's border follows its project.
+*/
+void BorderTitleBlock::setOrigin(ProjectOrigin::Mode mode)
+{
+	m_origin = mode;
+	emit(displayChanged());
+}
+
+/**
+	@brief BorderTitleBlock::columnAt
+	@param i : the i-th column from the left, starting at 1
+	@return the number that column carries: counted from the right when the
+	origin is on the right
+*/
+int BorderTitleBlock::columnAt(int i) const
+{
+	return ProjectOrigin::reversedIsColumns(origin()) ? columns_count_ - i + 1 : i;
+}
+
+/**
+	@brief BorderTitleBlock::rowAt
+	@param i : the i-th row from the top, starting at 1
+	@return the number of that row: counted from the bottom when the origin
+	is at the bottom
+*/
+int BorderTitleBlock::rowAt(int i) const
+{
+	return ProjectOrigin::reversedIsRows(origin()) ? rows_count_ - i + 1 : i;
+}
+
+/**
+	@brief BorderTitleBlock::rowLettersSkipIAndO
+	@return true when the rows are labelled without I and O (IEC 61082-1
+	5.7.3.4: they read like 1 and 0): a folio's border does so when its
+	project is drawn to IEC, one that belongs to no folio when told to by
+	setRowLettersSkipIAndO().
+*/
+bool BorderTitleBlock::rowLettersSkipIAndO() const
+{
+	if (m_owner_folio && m_owner_folio->project())
+		return m_owner_folio->project()->drawingStandard()
+				== QETProject::DrawingStandard::Iec;
+	return m_row_letters_skip_i_and_o;
+}
+
+/**
+	@brief BorderTitleBlock::setRowLettersSkipIAndO
+	For a border that belongs to no folio (one read from a project file);
+	a folio's border follows its project's drawing standard
+	(rowLettersChanged()).
+*/
+void BorderTitleBlock::setRowLettersSkipIAndO(bool skip)
+{
+	m_row_letters_skip_i_and_o = skip;
+	emit(displayChanged());
+}
+
+/**
+	@brief BorderTitleBlock::rowLettersChanged
+	The drawing standard of the folio's project changed, and with it the
+	letters of the rows (rowLettersSkipIAndO()): repaint the border and the
+	cell rulers.
+*/
+void BorderTitleBlock::rowLettersChanged()
+{
+	emit(displayChanged());
+}
+
+/**
+	@brief BorderTitleBlock::rowLabel
+	@param number : the number of a row, starting at 1 (see rowAt())
+	@return the letters that row is labelled with
+*/
+QString BorderTitleBlock::rowLabel(int number) const
+{
+	return BorderCellLabels::rowLabel(number, rowLettersSkipIAndO());
 }
 
 /**
@@ -513,7 +851,10 @@ void BorderTitleBlock::draw(QPainter *painter)
 {
 	//Set the QPainter
 	painter -> save();
-	QPen pen(Qt::black);
+		//Use a pen color that contrasts with the background
+	QColor border_color = Diagram::background_color.lightness() < 128
+			       ? QColor(Qt::white) : QColor(Qt::black);
+	QPen pen(border_color);
 	painter -> setPen(pen);
 	painter -> setBrush(Qt::NoBrush);
 
@@ -538,6 +879,8 @@ void BorderTitleBlock::draw(QPainter *painter)
 
 		//Draw the nums of columns
 	if (display_border_ && display_columns_) {
+		const bool columns_start_at_zero =
+				settings.value("border-columns_0", BorderCellLabels::defaultColumnsFromZero).toBool();
 		for (int i = 1 ; i <= columns_count_ ; ++ i) {
 			QRectF numbered_rectangle = QRectF(
 				diagram_rect_.topLeft().x()
@@ -548,23 +891,16 @@ void BorderTitleBlock::draw(QPainter *painter)
 				columns_header_height_
 			);
 			painter -> drawRect(numbered_rectangle);
-			if (settings.value("border-columns_0", true).toBool()){
 			painter -> drawText(numbered_rectangle,
 					    Qt::AlignVCenter
 					    | Qt::AlignCenter,
-					    QString("%1").arg(i - 1));
-			}else{
-			painter -> drawText(numbered_rectangle,
-					    Qt::AlignVCenter
-					    | Qt::AlignCenter,
-					    QString("%1").arg(i));
-			}
+				BorderCellLabels::columnLabel(
+					columnAt(i), columns_start_at_zero));
 		}
 	}
 
 		//Draw the nums of rows
 	if (display_border_ && display_rows_) {
-		QString row_string("A");
 		for (int i = 1 ; i <= rows_count_ ; ++ i) {
 			QRectF lettered_rectangle = QRectF(
 				diagram_rect_.topLeft().x(),
@@ -580,8 +916,7 @@ void BorderTitleBlock::draw(QPainter *painter)
 			painter -> drawText(lettered_rectangle,
 					    Qt::AlignVCenter
 					    | Qt::AlignCenter,
-					    row_string);
-			row_string = incrementLetters(row_string);
+				rowLabel(rowAt(i)));
 		}
 	}
 
@@ -651,7 +986,7 @@ void BorderTitleBlock::drawDxf(
 	// dessine la numerotation des colonnes
 	if (display_border_ &&
 		display_columns_) {
-	int offset = settings.value("border-columns_0", true).toBool() ? -1 : 0;
+	int offset = settings.value("border-columns_0", BorderCellLabels::defaultColumnsFromZero).toBool() ? -1 : 0;
 		for (int i = 1 ; i <= columns_count_ ; ++ i) {
 	    double xCoord = diagram_rect_.topLeft().x() * Createdxf::xScale +
 					(rows_header_width_ + ((i - 1) *
@@ -665,7 +1000,7 @@ void BorderTitleBlock::drawDxf(
 						 recWidth, recHeight, color);
 
 			Createdxf::drawTextAligned(file_path,
-			   QString::number(i + offset),
+				QString::number(columnAt(i) + offset),
 			   xCoord+recWidth/4,
 			   yCoord + recHeight*0.5,
 						   recHeight*0.7,
@@ -682,7 +1017,6 @@ void BorderTitleBlock::drawDxf(
 	// draw line numbering
 	// dessine la numerotation des lignes
 	if (display_border_ && display_rows_) {
-		QString row_string("A");
 		for (int i = 1 ; i <= rows_count_ ; ++ i) {
 			double xCoord = diagram_rect_.topLeft().x()
 					* Createdxf::xScale;
@@ -699,7 +1033,7 @@ void BorderTitleBlock::drawDxf(
 			Createdxf::drawRectangle(file_path, xCoord, yCoord,
 						 recWidth, recHeight, color);
 			Createdxf::drawTextAligned(file_path,
-						   row_string,
+				rowLabel(rowAt(i)),
 			   xCoord+recWidth*0.1,
 			   yCoord + recHeight*0.4,
 						   recWidth*0.7,
@@ -710,19 +1044,44 @@ void BorderTitleBlock::drawDxf(
 						   xCoord+recWidth/2,
 			   1,
 			   color);
-			row_string = incrementLetters(row_string);
 		}
 	}
 
 	// render the titleblock, using the TitleBlockTemplate object
 	if (display_titleblock_) {
-		//qp -> translate(titleblock_rect_.topLeft());
-		QRectF rect = titleBlockRect();
+		QString tb_layer = DxfExport::Layer::TitleBlock;
+		if (m_owner_folio && m_owner_folio->project()) {
+			const auto dlayers = m_owner_folio->project()->drawingLayers();
+			if (!dlayers.isEmpty()) {
+				for (const auto &l : dlayers.layers) {
+					if (l.fixed_kind == DrawingLayers::FixedKind::FrameAndTitleBlock) {
+						tb_layer = DrawingLayers::dxfLayerName(l);
+						break;
+					}
+				}
+			}
+		}
+		Createdxf::layer = tb_layer;
+			//Laid out horizontally, then turned like the QPainter in
+			//draw(): a quarter turn counter-clockwise around its top
+			//left, which for a title block at the right is the bottom
+			//right of the diagram (issue #1339).
+		QRectF rect = titleBlockRectForQPainter();
+		QTransform dxf_transform;
+		if (m_edge != Qt::BottomEdge)
+		{
+			const QPointF pivot(rect.left() * Createdxf::xScale,
+					    Createdxf::sheetHeight
+					    - rect.top() * Createdxf::yScale);
+			dxf_transform.translate(pivot.x(), pivot.y());
+			dxf_transform.rotate(90);
+			dxf_transform.translate(-pivot.x(), -pivot.y());
+		}
 		m_titleblock_template_renderer -> renderDxf(rect,
 							    rect.width(),
 							    file_path,
-							    color);
-		//qp -> translate(-titleblock_rect_.topLeft());
+							    color,
+							    dxf_transform);
 	}
 
 	// Transform back to QET scale
@@ -749,6 +1108,8 @@ void BorderTitleBlock::drawDxf(
 void BorderTitleBlock::setColumnsCount(int nb_c) {
 	if (nb_c == columnsCount()) return;
 	columns_count_ = qMax(MIN_COLUMN_COUNT , nb_c);
+	//Store first: the getters read the store, and updateRectangles() uses them
+	storeBorder();
 	updateRectangles();
 }
 
@@ -768,6 +1129,8 @@ void BorderTitleBlock::setColumnsCount(int nb_c) {
 void BorderTitleBlock::setColumnsWidth(const qreal &new_cw) {
 	if (new_cw == columnsWidth()) return;
 	columns_width_ = qMax(MIN_COLUMN_WIDTH , new_cw);
+	//Store first: the getters read the store, and updateRectangles() uses them
+	storeBorder();
 	updateRectangles();
 }
 
@@ -783,6 +1146,8 @@ void BorderTitleBlock::setColumnsWidth(const qreal &new_cw) {
 */
 void BorderTitleBlock::setColumnsHeaderHeight(const qreal &new_chh) {
 	columns_header_height_ = qBound(qreal(5.0), new_chh, qreal(50.0));
+	//Store first: the getters read the store, and updateRectangles() uses them
+	storeBorder();
 	updateRectangles();
 }
 
@@ -802,6 +1167,8 @@ void BorderTitleBlock::setColumnsHeaderHeight(const qreal &new_chh) {
 void BorderTitleBlock::setRowsCount(int nb_r) {
 	if (nb_r == rowsCount()) return;
 	rows_count_ = qMax(MIN_ROW_COUNT, nb_r);
+	//Store first: the getters read the store, and updateRectangles() uses them
+	storeBorder();
 	updateRectangles();
 }
 
@@ -821,6 +1188,8 @@ void BorderTitleBlock::setRowsCount(int nb_r) {
 void BorderTitleBlock::setRowsHeight(const qreal &new_rh) {
 	if (new_rh == rowsHeight()) return;
 	rows_height_ = qMax(MIN_ROW_HEIGHT, new_rh);
+	//Store first: the getters read the store, and updateRectangles() uses them
+	storeBorder();
 	updateRectangles();
 }
 
@@ -836,6 +1205,8 @@ void BorderTitleBlock::setRowsHeight(const qreal &new_rh) {
 */
 void BorderTitleBlock::setRowsHeaderWidth(const qreal &new_rhw) {
 	rows_header_width_ = qBound(qreal(5.0), new_rhw, qreal(50.0));
+	//Store first: the getters read the store, and updateRectangles() uses them
+	storeBorder();
 	updateRectangles();
 }
 
@@ -866,15 +1237,22 @@ DiagramPosition BorderTitleBlock::convertPosition(const QPointF &pos)
 	if(!insideBorderRect().contains(pos))
 		return (DiagramPosition("", 0));
 
-	QPointF relative_pos = pos - insideBorderRect().topLeft();
+	const QPointF relative_pos = pos - cellsTopLeft();
 	int row_number    = int(ceil(relative_pos.x() / columnsWidth()));
 	int column_number = int(ceil(relative_pos.y() / rowsHeight()));
+	if (QetSettings::cellFromDrawnHeaders()) {
+			//cellsTopLeft() then lies a hidden header's width (height)
+			//inside the border, so a point in that strip comes out at 0
+			//or below; the strip belongs to the first column (row)
+		row_number    = qMax(1, row_number);
+		column_number = qMax(1, column_number);
+	}
 
-	QString letter = "A";
-	for (int i = 1 ; i < column_number ; ++ i)
-		letter = incrementLetters(letter);
+		//The mirror image of the drawn labels, see columnAt() and rowAt()
+	row_number = columnAt(row_number);
+	column_number = rowAt(column_number);
 
-	return(DiagramPosition(letter, row_number));
+	return(DiagramPosition(rowLabel(column_number), row_number));
 }
 
 /**
@@ -884,7 +1262,19 @@ DiagramPosition BorderTitleBlock::convertPosition(const QPointF &pos)
 void BorderTitleBlock::setFolio(const QString &folio)
 {
 	btb_folio_ = folio;
+	storeTitleBlock();
 	emit (titleBlockFolioChanged(folio));
+}
+
+/**
+	@brief BorderTitleBlock::setAutoPageNum
+	@param title : the title of the folio numbering this folio follows,
+	nothing else changes
+*/
+void BorderTitleBlock::setAutoPageNum(const QString &title)
+{
+	btb_auto_page_num_ = title;
+	storeTitleBlock();
 }
 
 /**
@@ -901,33 +1291,96 @@ void BorderTitleBlock::updateDiagramContextForTitleBlock(
 	// An empty page-level value means the variable was auto-added to the
 	// folio's Custom tab (#495) but never actually set by the user, so it
 	// must not shadow a real project-level value of the same name (#531).
+	//
+	// That guard has to stop short of removing the key outright, though
+	// (#973). TitleBlockTemplate::interpreteVariables() only replaces a
+	// "%name"/"%{name}" placeholder when "name" is a key in this context at
+	// all -- an unset variable that never makes it in is left as its own
+	// literal placeholder text in the rendered title block, not blank.
+	// So an empty page-level value is skipped only when a real project-level
+	// one is already there to show through; otherwise it still goes in
+	// empty, which is what makes the placeholder resolve to nothing.
+	const TitleBlockProperties tb = current();
 	DiagramContext context = initial_context;
-	foreach (QString key, additional_fields_.keys()) {
-		if (!additional_fields_[key].toString().isEmpty())
-			context.addValue(key, additional_fields_[key]);
+	foreach (QString key, tb.context.keys()) {
+		const QVariant value = tb.context[key];
+		if (!value.toString().isEmpty() || !context.contains(key))
+			context.addValue(key, value);
 	}
 
 	// ... overridden by the historical and/or dynamically generated fields
 	QLocale var;
 	var.dateFormat(QLocale::ShortFormat);
-	context.addValue("author",      btb_author_);
+	context.addValue("author",      tb.author);
 	context.addValue(
 		"date",
-		QLocale::system().toString(btb_date_, QLocale::ShortFormat));
-	context.addValue("title",       btb_title_);
-	context.addValue("filename",    btb_filename_);
-	context.addValue("plant",     btb_plant_);
-	context.addValue("locmach",     btb_locmach_);
-	context.addValue("indexrev",    btb_indexrev_);
-	context.addValue("version",     btb_version_);
+		QLocale::system().toString(tb.date, QLocale::ShortFormat));
+	context.addValue("title",       tb.title);
+	context.addValue("filename",    tb.filename);
+	context.addValue("plant",     tb.plant);
+	context.addValue("locmach",     tb.locmach);
+		//The group a folio is in: its own, else its plant / location
+	context.addValue("folio_group",    tb.resolvedFolioGroup());
+	context.addValue("folio_subgroup", tb.resolvedFolioSubgroup());
+		//The IEC 81346 levels above the plant (==) and the location (++)
+	context.addValue("higher_plant",    tb.higher_plant);
+	context.addValue("higher_location", tb.higher_location);
+		//The kind of document the folio is (IEC 61355)
+	context.addValue("document_kind",  tb.document_kind);
+	context.addValue("indexrev",    tb.indexrev);
+	context.addValue("version",     tb.version);
 	context.addValue("folio",       btb_final_folio_);
 	context.addValue("folio-id",    folio_index_);
+		//The sheet's full name: =plant+location&kind/number (IEC 81346,
+		//61355), every part left out when it is empty
+	context.addValue("folio_designation",
+					 folioDesignation(tb.plant, tb.locmach, tb.document_kind, folio_index_));
 	context.addValue("folio-total", folio_total_);
-	context.addValue("auto_page_num", btb_auto_page_num_);
+	context.addValue("auto_page_num", tb.auto_page_num);
 	context.addValue("previous-folio-num", m_previous_folio_num);
 	context.addValue("next-folio-num", m_next_folio_num);
 
 	m_titleblock_template_renderer -> setContext(context);
+}
+
+/**
+	@brief BorderTitleBlock::cellRect
+	Convert a cell written the way the border labels it (ex : B13, the row
+	letter(s) then the column number) to its rect in scene coordinate.
+	This is the reverse of convertPosition().
+	@param cell : the cell to convert, case and surrounding spaces ignored
+	@return the rect of the cell, or a null QRectF if \a cell is not a
+	cell reference or lies outside of the border.
+*/
+QRectF BorderTitleBlock::cellRect(const QString &cell) const
+{
+	static const QRegularExpression cell_re(
+		QStringLiteral("^\\s*([A-Za-z]+)\\s*(\\d{1,4})\\s*$"));
+	const QRegularExpressionMatch match = cell_re.match(cell);
+	if (!match.hasMatch())
+		return QRectF();
+
+		//Row letters count like A..Z, AA, AB..., without I and O for IEC
+	int row = BorderCellLabels::rowNumber(match.captured(1),
+					      rowLettersSkipIAndO(), rows_count_);
+
+	int column = match.captured(2).toInt();
+	QSettings settings;
+	if (settings.value("border-columns_0", BorderCellLabels::defaultColumnsFromZero).toBool())
+		++column;
+
+	if (row < 1 || column < 1 || column > columns_count_)
+		return QRectF();
+
+		//The label is the mirror image of the position, see convertPosition()
+	row = rowAt(row);
+	column = columnAt(column);
+
+	const QPointF top_left = cellsTopLeft();
+	return QRectF(top_left.x() + (column - 1) * columns_width_,
+		      top_left.y() + (row - 1) * rows_height_,
+		      columns_width_,
+		      rows_height_);
 }
 
 /**
@@ -959,6 +1412,23 @@ QString BorderTitleBlock::incrementLetters(const QString &string) {
 }
 
 /**
+	@brief BorderTitleBlock::folioDesignation
+	@return the full name of a sheet: "=PLANT+LOC&EFS/3" for plant PLANT,
+	location LOC, document kind EFS (IEC 61355), its 3rd sheet. A part
+	typed with its sign keeps one sign; an empty one is left out, and the
+	number is always there. qet_folios.folio_designation says the same.
+*/
+QString BorderTitleBlock::folioDesignation(const QString &plant, const QString &location,
+										   const QString &document_kind, int folio_number)
+{
+	QString name = autonum::AssignVariables::buildStructureId(plant.trimmed(), location.trimmed(), QString());
+	const QString kind = document_kind.trimmed();
+	if (!kind.isEmpty())
+		name += kind.startsWith(QLatin1Char('&')) ? kind : QLatin1Char('&') + kind;
+	return name + QLatin1Char('/') + QString::number(folio_number);
+}
+
+/**
 	@brief BorderTitleBlock::setFolioData
 
 	\~ @param index : schema number (from 1 to total)
@@ -986,14 +1456,16 @@ void BorderTitleBlock::setFolioData(
 
 	// regenerate the content of the folio field
 	// regenere le contenu du champ folio
-	btb_final_folio_ = btb_folio_;
+	btb_final_folio_ = folio();
 
 	if (btb_final_folio_.contains("%autonum")){
 		btb_final_folio_.replace("%autonum", autonum);
 		btb_folio_ = btb_final_folio_;
+		storeTitleBlock();
 	}
 	btb_final_folio_.replace("%id",    QString::number(folio_index_));
 	btb_final_folio_.replace("%total", QString::number(folio_total_));
+	storeFolioNumber();
 
 	updateDiagramContextForTitleBlock(project_properties);
 }

@@ -16,31 +16,39 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "elementscene.h"
+#include "elementview.h"
 
-#include "../NameList/ui/namelistdialog.h"
-#include "../NameList/ui/namelistwidget.h"
-#include "../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../QetGraphicsItemModeler/qetgraphicshandleritem.h"
+#include <ElementsCollection/terminaluuids.h>
+#include <borderproperties.h>
+#include <NameList/ui/namelistdialog.h>
+#include <NameList/ui/namelistwidget.h>
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <QetGraphicsItemModeler/qetgraphicshandleritem.h>
+#include <QetGraphicsItemModeler/textresizehandles.h>
 #include "editorcommands.h"
 #include "elementcontent.h"
 #include "elementprimitivedecorator.h"
 #include "esevent/eseventinterface.h"
+#include "esevent/elementmeasureitem.h"
 #include "graphicspart/partarc.h"
 #include "graphicspart/partdynamictextfield.h"
 #include "graphicspart/partellipse.h"
 #include "graphicspart/partline.h"
 #include "graphicspart/partpolygon.h"
+#include "graphicspart/partimage.h"
 #include "graphicspart/partrectangle.h"
 #include "graphicspart/partplctable.h"
 #include "graphicspart/partterminal.h"
 #include "graphicspart/parttext.h"
 #include "ui/qetelementeditor.h"
 #include "ui/elementpropertieseditorwidget.h"
-#include "../qetversion.h"
+#include <qetversion.h>
 
 #include <QKeyEvent>
 #include <algorithm>
 #include <cmath>
+#include <QSettings>
+#include <QtMath>
 
 /**
 	@brief ElementScene::ElementScene
@@ -71,6 +79,49 @@ ElementScene::ElementScene(QETElementEditor *editor, QObject *parent) :
 	m_decorator_lock = new QMutex();
 	connect(&m_undo_stack, &QUndoStack::indexChanged, this, &ElementScene::managePrimitivesGroups);
 	connect(this, &ElementScene::selectionChanged, this, &ElementScene::managePrimitivesGroups);
+
+	QSettings settings;
+	m_background_frame_visible = settings.value(
+			QStringLiteral("elementeditor/background_frame_visible"), false).toBool();
+	BorderProperties bp = BorderProperties::defaultProperties();
+	m_background_frame_size = QSizeF(
+			settings.value(QStringLiteral("elementeditor/background_frame_width"),
+						   bp.columns_count * bp.columns_width).toReal(),
+			settings.value(QStringLiteral("elementeditor/background_frame_height"),
+						   bp.rows_count * bp.rows_height).toReal());
+}
+
+/**
+	@brief ElementScene::setBackgroundFrameVisible
+	Toggle the visual-only background frame used to proportion this
+	element's drawing against a representative folio surface. Like the
+	hotspot indicator, this frame is never written to the saved .elmt file.
+	@param visible
+*/
+void ElementScene::setBackgroundFrameVisible(bool visible)
+{
+	if (m_background_frame_visible == visible) {
+		return;
+	}
+	m_background_frame_visible = visible;
+	QSettings().setValue(QStringLiteral("elementeditor/background_frame_visible"), visible);
+	update();
+}
+
+/**
+	@brief ElementScene::setBackgroundFrameSize
+	@param size the new size (in scene/grid units) of the background frame
+*/
+void ElementScene::setBackgroundFrameSize(const QSizeF &size)
+{
+	if (m_background_frame_size == size) {
+		return;
+	}
+	m_background_frame_size = size;
+	QSettings settings;
+	settings.setValue(QStringLiteral("elementeditor/background_frame_width"), size.width());
+	settings.setValue(QStringLiteral("elementeditor/background_frame_height"), size.height());
+	update();
 }
 
 /**
@@ -103,6 +154,11 @@ ElementScene::~ElementScene()
 	disconnect(&m_undo_stack, &QUndoStack::indexChanged, this, &ElementScene::managePrimitivesGroups);
 	delete m_decorator_lock;
 
+	clearMeasureItems();
+
+		//Deleting the event interface resets the behavior; the editor
+		//is already being destroyed, so it must not hear about it.
+	blockSignals(true);
 	if (m_event_interface)
 		delete m_event_interface;
 
@@ -121,7 +177,7 @@ void ElementScene::mouseMoveEvent(QGraphicsSceneMouseEvent *e)
 {
 	if (m_event_interface) {
 		if (m_event_interface -> mouseMoveEvent(e)) {
-			emit mouseMoved(e -> scenePos());
+			emit mouseMoved(snapToGrid(e->scenePos()));
 			if (m_event_interface->isFinish()) {
 				delete m_event_interface;
 				m_event_interface = nullptr;
@@ -163,6 +219,7 @@ void ElementScene::mousePressEvent(QGraphicsSceneMouseEvent *e)
 		}
 	}
 
+	applySelectionFilter();
 	QGraphicsScene::mousePressEvent(e);
 }
 
@@ -232,55 +289,44 @@ void ElementScene::keyPressEvent(QKeyEvent *event)
 		}
 	}
 
-	if(selectedItems().size() == 1)
+		//A text being typed in takes the keys
+	if(selectedItems().size() == 1 && selectedItems().first()->type() == PartText::Type)
 	{
-		if(selectedItems().first()->type() == PartText::Type)
+		PartText *t = static_cast<PartText *>(selectedItems().first());
+		if(t->textInteractionFlags() & Qt::TextEditorInteraction)
 		{
-			PartText *t = static_cast<PartText *>(selectedItems().first());
-			if(t->textInteractionFlags() & Qt::TextEditorInteraction)
-			{
-				QGraphicsScene::keyPressEvent(event);
-				return;
-			}
+			QGraphicsScene::keyPressEvent(event);
+			return;
 		}
+	}
 
-		QGraphicsObject *qgo = selectedItems().first()->toGraphicsObject();
-		if(qgo)
+		//The arrow keys move the selected parts, all of them: by 0.1 with
+		//Ctrl, else by 1, or by the grid step when drawing like the folio
+	const int k = event->key();
+	if ((k == Qt::Key_Right || k == Qt::Key_Left || k == Qt::Key_Up || k == Qt::Key_Down)
+		&& !(event->modifiers() & (Qt::AltModifier | Qt::ShiftModifier | Qt::MetaModifier)))
+	{
+		QList<QGraphicsItem *> parts;
+		for (QGraphicsItem *item : selectedItems())
+			if (dynamic_cast<CustomElementPart *>(item))
+				parts << item;
+		if (!parts.isEmpty())
 		{
-		QPointF original_pos = qgo->pos();
-		QPointF p = qgo->pos();
+			qreal step = 1;
+			if (event->modifiers() & Qt::ControlModifier)
+				step = 0.1;
+			else if (likeFolio() && m_element_editor && m_element_editor->elementView())
+				step = qMax(1, m_element_editor->elementView()->currentGridStep());
+			QPointF movement;
+			if (k == Qt::Key_Right) movement.rx() = step;
+			else if (k == Qt::Key_Left) movement.rx() = -step;
+			else if (k == Qt::Key_Up) movement.ry() = -step;
+			else movement.ry() = step;
 
-		if (event->modifiers() & Qt::ControlModifier) {
-
-			int k = event->key();
-			if(k == Qt::Key_Right)
-				p.rx() += 0.1;
-			else if (k == Qt::Key_Left)
-				p.rx() -= 0.1;
-			else if (k == Qt::Key_Up)
-				p.ry() -= 0.1;
-			else if (k == Qt::Key_Down)
-				p.ry() += 0.1;
-				}
-			else {
-
-			int k = event->key();
-			if(k == Qt::Key_Right)
-				p.rx() += 1;
-			else if (k == Qt::Key_Left)
-				p.rx() -= 1;
-			else if (k == Qt::Key_Up)
-				p.ry() -= 1;
-			else if (k == Qt::Key_Down)
-				p.ry() += 1;
-			}
-
-			qgo->setPos(p);
-			QPropertyUndoCommand *undo =
-					new QPropertyUndoCommand(
-						qgo,"pos",QVariant(original_pos),QVariant(p));
-			undo->setText(tr("Déplacer une primitive"));
-			undo->enableAnimation();
+			for (QGraphicsItem *item : parts)
+				item->moveBy(movement.x(), movement.y());
+			auto *undo = new MovePartsCommand(movement, this, parts);
+			undo->setText(parts.size() == 1 ? tr("Move a primitive") : tr("move", "undo caption"));
 			undoStack().push(undo);
 			event->accept();
 			return;
@@ -319,6 +365,20 @@ void ElementScene::drawForeground(QPainter *p, const QRectF &)
 	}
 
 	p -> save();
+
+		//Drawing like the folio, the frame the definition gets is shown:
+		//it is what a click on the placed symbol hits
+	if (likeFolio() || !m_fixed_frame.isNull()) {
+		const QRectF drawing = frameDrawingRect();
+		if (!m_fixed_frame.isNull() || !drawing.isNull() || !primitives().isEmpty()) {
+			QPen frame_pen(QColor(128, 128, 128));
+			frame_pen.setCosmetic(true);
+			frame_pen.setStyle(Qt::DashLine);
+			p -> setPen(frame_pen);
+			p -> setBrush(Qt::NoBrush);
+			p -> drawRect(definitionFrame());
+		}
+	}
 
 	// desactive tout antialiasing, sauf pour le texte
 	p -> setRenderHint(QPainter::Antialiasing, false);
@@ -372,7 +432,10 @@ void ElementScene::clearEventInterface()
 */
 void ElementScene::setBehavior(ElementScene::Behavior b)
 {
+	if (b == m_behavior)
+		return;
 	m_behavior = b;
+	emit behaviorChanged();
 }
 
 ElementScene::Behavior ElementScene::behavior() const
@@ -426,8 +489,10 @@ const QDomDocument ElementScene::toXml(bool all_parts)
 	QRectF size= elementSceneGeometricRect();
 
 	// if the element doesn't contain the origin point of the scene
-	// we move the element to the origin to solve this default before saving
-	if (!size.contains(0,0) && all_parts)
+	// we move the element to the origin to solve this default before saving.
+	// Not when drawing like the folio: the origin is the insertion point
+	// chosen with "Set the insertion point", and the frame takes it in.
+	if (!likeFolio() && m_fixed_frame.isNull() && !size.contains(0,0) && all_parts)
 	{
 		centerElementToOrigin();
 		//recalculate the size after movement
@@ -446,6 +511,15 @@ const QDomDocument ElementScene::toXml(bool all_parts)
 	// the margin between the real size of the element and the rectangle that delimits
 	int xmargin = qRound(upwidth - size.width());
 	int ymargin = qRound(upheight - size.height());
+	int hotspot_x = -(qRound(size.x() - (xmargin/2)));
+	int hotspot_y = -(qRound(size.y() - (ymargin/2)));
+	if (likeFolio() || !m_fixed_frame.isNull()) {
+		const QRect frame = definitionFrame();
+		upwidth = frame.width();
+		upheight = frame.height();
+		hotspot_x = -frame.left();
+		hotspot_y = -frame.top();
+	}
 
 	// document XML
 	QDomDocument xml_document;
@@ -455,13 +529,14 @@ const QDomDocument ElementScene::toXml(bool all_parts)
 	root.setAttribute("type",        "element");
 	root.setAttribute("width",       QString("%1").arg(upwidth));
 	root.setAttribute("height",      QString("%1").arg(upheight));
-	root.setAttribute("hotspot_x",   QString("%1").arg(
-				  -(qRound(size.x() - (xmargin/2)))));
-	root.setAttribute("hotspot_y",   QString("%1").arg(
-				  -(qRound(size.y() - (ymargin/2)))));
+	root.setAttribute("hotspot_x",   QString("%1").arg(hotspot_x));
+	root.setAttribute("hotspot_y",   QString("%1").arg(hotspot_y));
 
 	QetVersion::toXmlAttribute(root);
 	root.setAttribute("link_type", m_element_data.typeToString(m_element_data.m_type));
+	if (!m_element_data.m_default_layer.trimmed().isEmpty()) {
+		root.setAttribute("default_layer", m_element_data.m_default_layer.trimmed());
+	}
 
 	//Uuid used to compare two elements
 	QDomElement uuid = xml_document.createElement("uuid");
@@ -471,22 +546,39 @@ const QDomDocument ElementScene::toXml(bool all_parts)
 	//names of element
 	root.appendChild(m_element_data.m_names_list.toXml(xml_document));
 
+		//A frame set by hand is marked, so it is read back as such
+	m_element_data.m_other_kind_informations.removeIf([](const QPair<QString, QString> &other) {
+		return other.first == QLatin1String("fixed_frame"); });
+	if (!m_fixed_frame.isNull())
+		m_element_data.m_other_kind_informations << qMakePair(QStringLiteral("fixed_frame"), QStringLiteral("true"));
+
 	auto type_ = m_element_data.m_type;
 	if (type_ == ElementData::Slave  ||
 		type_ == ElementData::Master ||
-		type_ == ElementData::Terminal)
+		type_ == ElementData::Terminal ||
+		!m_element_data.m_other_kind_informations.isEmpty())
 	{
 		root.appendChild(m_element_data.kindInfoToXml(xml_document));
 	}
 
+		//Slave is in this list because the element editor offers the
+		//Informations tab for it, including the PLC-specific rows
+		//populateTree() adds for a PLC slave. Without it the editor would
+		//accept that data and silently drop it on save.
 	if (type_ == ElementData::Simple ||
 		type_ == ElementData::Master ||
+		type_ == ElementData::Slave ||
 		type_ == ElementData::Terminal ||
+		type_ == ElementData::Junction ||
 		type_ == ElementData::Thumbnail)
 	{
 		QDomElement element_info = xml_document.createElement("elementInformations");
 		m_element_data.m_informations.toXml(element_info, "elementInformation");
 		root.appendChild(element_info);
+	}
+
+	if (!m_element_data.m_custom_info_keys.isEmpty()) {
+		root.appendChild(m_element_data.customInfoToXml(xml_document));
 	}
 
 	//complementary information about the element, when available
@@ -581,6 +673,14 @@ void ElementScene::fromXml(
 		if (root.tagName() == "definition" &&
 			root.attribute("type") == "element") {
 			m_element_data.fromXml(root);
+				//A frame set by hand stays as it was written
+			m_fixed_frame = QRect();
+			for (const auto &other : std::as_const(m_element_data.m_other_kind_informations))
+				if (other.first == QLatin1String("fixed_frame") && other.second == QLatin1String("true"))
+					m_fixed_frame = QRect(-root.attribute("hotspot_x").toInt(),
+							      -root.attribute("hotspot_y").toInt(),
+							      root.attribute("width").toInt(),
+							      root.attribute("height").toInt());
 		}
 	}
 
@@ -796,7 +896,7 @@ void ElementScene::slot_select(const ElementContent &content)
 	QList<QGraphicsItem*> items_list;
 	for (QGraphicsItem *qgi : content)
 	{
-		if(qgi->type() != QetGraphicsHandlerItem::Type)
+		if(qgi->type() != QetGraphicsHandlerItem::Type && qgi->type() != ElementMeasureItem::Type)
 			items_list << qgi;
 	}
 	clearSelection();
@@ -814,6 +914,7 @@ void ElementScene::slot_select(const ElementContent &content)
 */
 void ElementScene::slot_selectAll()
 {
+	applySelectionFilter();
 	slot_select(items());
 }
 
@@ -880,12 +981,12 @@ void ElementScene::slot_editAuthorInformations()
 #endif
 	dialog_author.setMinimumSize(400, 260);
 	dialog_author.setWindowTitle(
-				tr("Éditer les informations sur l'auteur", "window title"));
+				tr("Edit author information", "window title"));
 	QVBoxLayout *dialog_layout = new QVBoxLayout(&dialog_author);
 
 	// adds an explanatory field to the dialogue
 	// ajoute un champ explicatif au dialogue
-	QLabel *information_label = new QLabel(tr("Vous pouvez utiliser ce champ libre pour mentionner les auteurs de l'élément, sa licence, ou tout autre renseignement que vous jugerez utile."));
+	QLabel *information_label = new QLabel(tr("You can use this field to specify the authors of this element, its license, or any other information you may find useful."));
 	information_label -> setAlignment(Qt::AlignJustify | Qt::AlignVCenter);
 	information_label -> setWordWrap(true);
 	dialog_layout -> addWidget(information_label);
@@ -926,7 +1027,20 @@ void ElementScene::slot_editAuthorInformations()
 */
 void  ElementScene::slot_editProperties()
 {
+		//A junction asks which of the symbol's connections the wire comes in
+		//at and which ones it goes on to. The dialog is modal, so the symbol
+		//cannot change while it is open and they are read once, here.
+	QList<ElementPropertiesEditorWidget::Connection> connections;
+	for (QGraphicsItem *qgi : items()) {
+		if (auto *terminal = qgraphicsitem_cast<PartTerminal *>(qgi)) {
+			connections << ElementPropertiesEditorWidget::Connection{
+				terminal->uuid(), terminal->terminalName(), terminal->scenePos(),
+				Qet::orientationToString(terminal->orientation()), terminal};
+		}
+	}
+
 	ElementPropertiesEditorWidget epew(m_element_data);
+	epew.setConnections(connections);
 	epew.exec();
 
 	if (m_element_data != epew.editedData())
@@ -981,9 +1095,9 @@ void ElementScene::slot_editNames()
 
 	dialog_.setModal(true);
 	dialog_.setMinimumSize(400, 330);
-	dialog_.setWindowTitle(tr("Éditer les noms", "window title"));
+	dialog_.setWindowTitle(tr("Edit names", "window title"));
 
-	dialog_.setInformationText(tr("Vous pouvez spécifier le nom de l'élément dans plusieurs langues."));
+	dialog_.setInformationText(tr("You may enter the element name in several languages."));
 
 	NameListWidget *nlw_ = dialog_.namelistWidget();
 	nlw_->setNames(m_element_data.m_names_list);
@@ -1133,13 +1247,14 @@ void ElementScene::reset()
 {
 	clearSelection();
 	undoStack().clear();
+	clearMeasureItems();
 
 	// We don't add handlers,
 	// because it's the role of the primitive or decorator to remove it.
 	QList<QGraphicsItem*> items_list;
 	for (QGraphicsItem *qgi : items())
 	{
-		if(qgi->type() != QetGraphicsHandlerItem::Type)
+		if(qgi->type() != QetGraphicsHandlerItem::Type && qgi->type() != ElementMeasureItem::Type)
 			items_list << qgi;
 	}
 
@@ -1191,6 +1306,13 @@ ElementContent ElementScene::loadContent(const QDomDocument &xml_document)
 	if (root.tagName() != "definition" || root.attribute("type") != "element")
 		return(loaded_parts);
 
+		//Terminals saved without a uuid get the one a project gives them
+		//(see TerminalUuids::fillMissing()), not a random one: the same old
+		//symbol then has the same terminal uuids wherever it is copied.
+		//On a copy, the document is the caller's. A paste renews them all.
+	root = root.cloneNode(true).toElement();
+	TerminalUuids::fillMissingInDefinition(root);
+
 	//Load the graphic description of the element
 	for (QDomNode node = root.firstChild() ; !node.isNull() ; node = node.nextSibling())
 	{
@@ -1209,6 +1331,14 @@ ElementContent ElementScene::loadContent(const QDomDocument &xml_document)
 				CustomElementPart *cep = nullptr;
 				PartDynamicTextField *pdtf = nullptr;
 
+					//A shape with a "nan" or "inf" coordinate is not drawn
+					//on the folio either; loading it would only break the view
+				if (QET::hasNonFiniteGeometry(qde)) {
+					qWarning() << "Element editor: skipped a" << qde.tagName()
+							   << "with a non-finite coordinate";
+					continue;
+				}
+
 				if      (qde.tagName() == "line")       cep = new PartLine      (m_element_editor);
 				else if (qde.tagName() == "rect")       cep = new PartRectangle (m_element_editor);
 				else if (qde.tagName() == "ellipse")    cep = new PartEllipse   (m_element_editor);
@@ -1219,6 +1349,7 @@ ElementContent ElementScene::loadContent(const QDomDocument &xml_document)
 				else if (qde.tagName() == "arc")        cep = new PartArc       (m_element_editor);
 				else if (qde.tagName() == "dynamic_text") cep = new PartDynamicTextField (m_element_editor);
 				else if (qde.tagName() == "plc_table")  cep = new PartPlcTable  (m_element_editor);
+				else if (qde.tagName() == "image")      cep = new PartImage     (m_element_editor);
 				//For the input (aka the old text field) we try to convert it to the new partDynamicTextField
 				else if (qde.tagName() == "input") cep = pdtf = new PartDynamicTextField(m_element_editor);
 				else continue;
@@ -1427,7 +1558,47 @@ void ElementScene::managePrimitivesGroups()
 		m_decorator -> setPos(0, 0);
 		m_decorator -> setItems(selected_items);
 	}
+	manageTextResizeHandles(selected_items);
 	m_decorator_lock -> unlock();
+}
+
+/**
+	@brief ElementScene::manageTextResizeHandles
+	Show the corner handles that change the width of a text field when it
+	is the only selected item.
+	Called again when the undo stack changes, including from the push of a
+	resize itself: the handles of the same text are then kept, not deleted
+	while they are still emitting.
+	@param selected_items
+*/
+void ElementScene::manageTextResizeHandles(const QList<QGraphicsItem *> &selected_items)
+{
+	QGraphicsTextItem *text = nullptr;
+	if (selected_items.size() == 1 &&
+		selected_items.first()->type() == PartDynamicTextField::Type)
+	{
+		text = static_cast<PartDynamicTextField *>(selected_items.first());
+	}
+	if (m_text_resize_handles && m_text_resize_handles->parentItem() == text) {
+		m_text_resize_handles->updateHandlesPos();
+		return;
+	}
+
+	if (m_text_resize_handles) {
+		m_text_resize_handles->hide();
+		m_text_resize_handles->deleteLater();
+		m_text_resize_handles.clear();
+	}
+
+	if (text)
+	{
+		m_text_resize_handles = new TextResizeHandles(text);
+		connect(m_text_resize_handles, &TextResizeHandles::resizeFinished, this,
+				[this, text](qreal old_width, qreal new_width, QPointF old_pos, QPointF new_pos)
+		{
+			m_undo_stack.push(new TextResizeCommand(text, old_width, new_width, old_pos, new_pos));
+		});
+	}
 }
 
 /**
@@ -1454,4 +1625,155 @@ void ElementScene::stackAction(ElementEditionCommand *command)
 	}
 
 	undoStack().push(command);
+}
+
+/**
+	@brief ElementScene::clearMeasureItems
+	Removes and deletes all visual CAD tape measurement items from the scene.
+*/
+void ElementScene::clearMeasureItems()
+{
+	const auto all_items = items();
+	for (QGraphicsItem *item : all_items) {
+		if (item && item->type() == ElementMeasureItem::Type) {
+			removeItem(item);
+			delete item;
+		}
+	}
+}
+
+/**
+	@brief ElementScene::hasMeasureItems
+	@return true if there is at least one tape measure item currently in the scene.
+*/
+bool ElementScene::hasMeasureItems() const
+{
+	for (QGraphicsItem *item : items()) {
+		if (item && item->type() == ElementMeasureItem::Type) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+	@brief ElementScene::measureItems
+	@return List of all tape measure items currently in the scene.
+*/
+QList<ElementMeasureItem *> ElementScene::measureItems() const
+{
+	QList<ElementMeasureItem *> list;
+	for (QGraphicsItem *item : items()) {
+		if (item && item->type() == ElementMeasureItem::Type) {
+			list.append(static_cast<ElementMeasureItem *>(item));
+		}
+	}
+	return list;
+}
+
+/**
+	@brief ElementScene::likeFolio
+	@return true when the symbol editor draws like the folio: the sheet
+	colour, grid dots and ink of the folio, the frame of the definition
+	shown, on the grid around the insertion point. Off by default.
+*/
+bool ElementScene::likeFolio()
+{
+	return QSettings().value(QStringLiteral("elementeditor/like_folio"), false).toBool();
+}
+
+void ElementScene::setLikeFolio(bool like)
+{
+	QSettings().setValue(QStringLiteral("elementeditor/like_folio"), like);
+}
+
+/**
+	@brief ElementScene::gridFrame
+	@param drawing : the drawing, in element coordinates
+	@return the drawing and the origin, out to the next lines of the
+	folio grid: placed with its origin on the grid, the frame of the
+	symbol lies on the grid too
+*/
+QRect ElementScene::gridFrame(const QRectF &drawing)
+{
+		//The origin counts in, even outside the drawing (QRectF::united()
+		//would leave an empty rectangle out)
+	const qreal l = qMin(drawing.left(), 0.0),  t = qMin(drawing.top(), 0.0);
+	const qreal r = qMax(drawing.right(), 0.0), b = qMax(drawing.bottom(), 0.0);
+	const int step = 10;
+	const int left   = qFloor(l / step + 1e-9) * step;
+	const int top    = qFloor(t / step + 1e-9) * step;
+	const int right  = qCeil (r / step - 1e-9) * step;
+	const int bottom = qCeil (b / step - 1e-9) * step;
+	return QRect(QPoint(left, top), QSize(qMax(right - left, step), qMax(bottom - top, step)));
+}
+
+QRectF ElementScene::frameDrawingRect() const
+{
+	bool any = false;
+	qreal l = 0, t = 0, r = 0, b = 0;
+	const auto take = [&](const QRectF &rect) {
+		if (!any) { l = rect.left(); t = rect.top(); r = rect.right(); b = rect.bottom(); any = true; return; }
+		l = qMin(l, rect.left()); t = qMin(t, rect.top());
+		r = qMax(r, rect.right()); b = qMax(b, rect.bottom());
+	};
+	for (QGraphicsItem *qgi : items()) {
+		if (qgi->type() == ElementPrimitiveDecorator::Type) continue;
+		if (qgi->type() == QGraphicsRectItem::Type) continue;
+		if (qgi->type() == PartText::Type) continue;
+		if (qgi->type() == PartDynamicTextField::Type) continue;
+		if (qgi->type() == PartTerminal::Type) {
+			take(QRectF(qgi->scenePos(), QSizeF(0, 0)));
+			continue;
+		}
+		if (CustomElementPart *cep = dynamic_cast<CustomElementPart *>(qgi))
+			take(cep->sceneGeometricRect());
+	}
+	return any ? QRectF(QPointF(l, t), QPointF(r, b)) : QRectF();
+}
+
+ElementScene::SelectionFilter ElementScene::selectionFilter()
+{
+	const int value = QSettings().value(QStringLiteral("elementeditor/selection_filter"), 0).toInt();
+	return value >= 0 && value <= 3 ? SelectionFilter(value) : SelectionFilter::All;
+}
+
+void ElementScene::setSelectionFilter(SelectionFilter filter)
+{
+	QSettings().setValue(QStringLiteral("elementeditor/selection_filter"), int(filter));
+}
+
+void ElementScene::applySelectionFilter()
+{
+	const SelectionFilter filter = selectionFilter();
+	for (CustomElementPart *part : primitives()) {
+		QGraphicsItem *item = part->toItem();
+		if (!item)
+			continue;
+		bool selectable = true;
+		const bool terminal = item->type() == PartTerminal::Type;
+		const bool text = item->type() == PartText::Type || item->type() == PartDynamicTextField::Type;
+		switch (filter) {
+			case SelectionFilter::All:       selectable = true; break;
+			case SelectionFilter::Drawing:   selectable = !terminal && !text; break;
+			case SelectionFilter::Texts:     selectable = text; break;
+			case SelectionFilter::Terminals: selectable = terminal; break;
+		}
+		if (!selectable && item->isSelected())
+			item->setSelected(false);
+		item->setFlag(QGraphicsItem::ItemIsSelectable, selectable);
+	}
+}
+
+void ElementScene::setFixedFrame(const QRect &frame)
+{
+	m_fixed_frame = frame.normalized();
+	update();
+}
+
+QRect ElementScene::definitionFrame() const
+{
+	if (!m_fixed_frame.isNull())
+		return m_fixed_frame;
+	return gridFrame(frameDrawingRect());
 }

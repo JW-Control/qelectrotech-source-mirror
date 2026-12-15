@@ -16,21 +16,65 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "linksingleelementwidget.h"
+#include "../undocommand/reportstarcommand.h"
+#include "../undocommand/pairrepresentation.h"
+#include <QMessageBox>
+#include <QPushButton>
+#include "../qetgraphicsitem/reportelement.h"
 #include "contactgroupselectiondialog.h"
-#include "../qetgraphicsitem/masterelement.h"
-#include "../qetgraphicsitem/conductor.h"
-#include "../diagram.h"
-#include "../diagramposition.h"
-#include "../qetgraphicsitem/element.h"
-#include "../elementprovider.h"
-#include "../undocommand/linkelementcommand.h"
-#include "../qetinformation.h"
-#include "../qetproject.h"
-#include "../ui_linksingleelementwidget.h"
+#include <qetgraphicsitem/conductor.h>
+#include <diagram.h>
+#include <diagramposition.h>
+#include <qetgraphicsitem/element.h>
+#include <elementprovider.h>
+#include <undocommand/linkelementcommand.h>
+#include <qetinformation.h>
+#include <qetproject.h>
+#include <qetgraphicsitem/masterelement.h>
+#include <ElementsCollection/elementslocation.h>
+#include <ui_linksingleelementwidget.h>
 
 #include <QTreeWidgetItem>
-#include <QInputDialog>
+#include <QPointer>
+#include <QTimer>
 
+#include "../devicetype/devicetypelink.h"
+#include <QInputDialog>
+#include <QMessageBox>
+
+#include <bridge/bridgemanager.h>
+#include <QCheckBox>
+#include <QSettings>
+#include <QSignalBlocker>
+
+
+namespace {
+	/**
+		@return whether the master @p symbol, on a folio not built yet
+		(lazy folios), is full: the rule of MasterElement::isFull(), its
+		links and kind information read from the project database and its
+		contact groups from its definition, without building its folio
+	*/
+	bool unbuiltMasterIsFull(QETProject *project, const projectDataBase::FolioSymbol &symbol)
+	{
+		const int linked = int(project->dataBase()->linkedSymbols(symbol.uuid).size());
+		ElementData data;
+		const QDomElement definition = ElementsLocation(symbol.location, project).xml();
+		if (!definition.isNull()) {
+			data.fromXml(definition);
+		}
+		if (!data.m_slave_contact_groups.isEmpty()) {
+			return linked >= data.m_slave_contact_groups.size();
+		}
+		const QVariant max_slaves = project->dataBase()->elementKindInformation(symbol.uuid)
+				.value(QStringLiteral("max_slaves"));
+		if (!max_slaves.isValid() || max_slaves.toString().isEmpty()
+				|| max_slaves.toInt() == -1) {
+			return false;
+		}
+		return linked >= max_slaves.toInt();
+	}
+}
 
 /**
 	@brief LinkSingleElementWidget::LinkSingleElementWidget
@@ -49,12 +93,89 @@ LinkSingleElementWidget::LinkSingleElementWidget(Element *elmt,
 	
 	ui->m_tree_widget->setContextMenuPolicy(Qt::CustomContextMenu);
 	m_context_menu  = new QMenu(this);
-	m_link_action   = new QAction(tr("Lier l'élément"), this);
-	m_show_qtwi     = new QAction(tr("Montrer l'élément"), this);
-	m_show_element  = new QAction(tr("Montrer l'élément esclave"), this);
-	m_save_header_state = new QAction(tr("Enregistrer la disposition"), this);
+	m_link_action   = new QAction(tr("Link the item"), this);
+	m_show_qtwi     = new QAction(tr("Show item"), this);
+	m_show_element  = new QAction(tr("Show slave element"), this);
+	m_save_header_state = new QAction(tr("Save the layout"), this);
+
+	// Hide the full-masters checkbox for non-slave elements
+	const bool is_slave = (elmt && elmt->elementData().m_type == ElementData::Slave);
+	ui->m_hide_full_masters_cb->setVisible(is_slave);
+
+	// Restore persisted state before connecting to avoid toggled firing buildTree()
+	// while m_element is still null.
+	{
+		const QSignalBlocker blocker(ui->m_hide_full_masters_cb);
+		QSettings settings;
+		ui->m_hide_full_masters_cb->setChecked(
+			settings.value(QStringLiteral("link-element-widget/hideFullMasters"), false).toBool());
+	}
+
+	connect(ui->m_hide_full_masters_cb, &QCheckBox::toggled,
+		this, &LinkSingleElementWidget::hideFullMastersToggled);
+
+		//A folio report may be a star: linked to every free report of the
+		//other kind with its name on another folio (@sa ReportStar)
+	m_star_cb = new QCheckBox(tr("Star: link every report of this name on the other folios"), this);
+	m_star_cb->setToolTip(tr("One source going out to many folios, a +24V say: the report "
+							 "is linked to every free report of the other kind with its "
+							 "name and shows all their positions."));
+	ui->gridLayout->addWidget(m_star_cb, ui->gridLayout->rowCount(), 0, 1, -1);
+	m_star_cb->setVisible(elmt && (elmt->elementData().m_type & ElementData::AllReport));
+		//A contact may be shown on another folio as a pair
+		//cross-reference (@sa PairRepresentation)
+	m_pair_pb = new QPushButton(tr("Show as pair cross-reference..."), this);
+	m_pair_pb->setToolTip(tr("Draw this contact once more on another folio, as a drawing "
+							 "only: it follows the label and terminals of this contact, "
+							 "and the two point at each other"));
+	ui->gridLayout->addWidget(m_pair_pb, ui->gridLayout->rowCount(), 0, 1, -1);
+	connect(m_pair_pb, &QPushButton::clicked, this, [this]() {
+		Element *real = m_element.data();
+		if (!real || !real->diagram()) return;
+		if (real->isPairRepresentation()) {
+				//On a representation the button goes to the real contact
+			if (Element *other = PairRepresentation::realOf(real)) {
+				other->diagram()->showMe();
+				other->setHighlighted(true);
+			} else if (QUndoCommand *undo = PairRepresentation::release(real)) {
+					//Its real contact is gone (deleted): it becomes one
+				real->diagram()->undoStack().push(undo);
+				updateUi();
+			}
+			return;
+		}
+		QETProject *project = real->diagram()->project();
+		QStringList names;
+		const QList<Diagram *> folios = project->diagrams();
+		for (Diagram *d : folios)
+			names << QStringLiteral("%1 - %2").arg(d->folioIndex() + 1).arg(d->title());
+		bool ok = false;
+		const QString chosen = QInputDialog::getItem(this, tr("Pair cross-reference"),
+				tr("Folio to show the contact on:"), names,
+				int(folios.indexOf(real->diagram())), false, &ok);
+		if (!ok) return;
+		Diagram *folio = folios.value(int(names.indexOf(chosen)));
+		if (!folio) return;
+			//Beside the contact on its own folio, at its place on another
+		const QPointF pos = folio == real->diagram() ? real->pos() + QPointF(40, 0) : real->pos();
+		QString problem;
+		Element *rep = PairRepresentation::create(real, folio, pos, &problem);
+		if (!rep) {
+			QMessageBox::warning(this, tr("Pair cross-reference"), problem);
+			return;
+		}
+		folio->showMe();
+		rep->setSelected(true);
+	});
+
+	connect(m_star_cb, &QCheckBox::toggled, this, [this](bool star) {
+		auto *report = dynamic_cast<ReportElement *>(m_element.data());
+		if (!report || !report->diagram()) return;
+		if (QUndoCommand *cmd = ReportStar::command(report, star))
+			report->diagram()->undoStack().push(cmd);
+	});
 	
-	connect(m_show_qtwi, &QAction::triggered, this, [=]()
+	connect(m_show_qtwi, &QAction::triggered, this, [this]()
 	{
 		this->on_m_tree_widget_itemDoubleClicked(this->m_qtwi_at_context_menu, 0);
 	});
@@ -64,7 +185,7 @@ LinkSingleElementWidget::LinkSingleElementWidget(Element *elmt,
 			this,
 			&LinkSingleElementWidget::linkTriggered);
 	
-	connect(m_show_element,  &QAction::triggered, this, [=]()
+	connect(m_show_element,  &QAction::triggered, this, [this]()
 	{
 		this->m_element->diagram()->showMe();
 		this->m_element->setHighlighted(true);
@@ -124,10 +245,14 @@ void LinkSingleElementWidget::setElement(Element *element)
 		//Remove connection of previous edited element
 	if (m_element)
 	{
-		disconnect(m_element->diagram()->project(),
-			   &QETProject::diagramRemoved,
-			   this,
-			   &LinkSingleElementWidget::diagramWasRemovedFromProject);
+			//An element just taken off its folio (a contact replaced by its
+			//copy with the terminals of its device type) has no diagram:
+			//the connection to its project stays, made unique below
+		if (m_element->diagram())
+			disconnect(m_element->diagram()->project(),
+				   &QETProject::diagramRemoved,
+				   this,
+				   &LinkSingleElementWidget::diagramWasRemovedFromProject);
 		disconnect(m_element.data(),
 			   &Element::linkedElementChanged,
 			   this,
@@ -157,7 +282,8 @@ void LinkSingleElementWidget::setElement(Element *element)
 		m_filter = ElementData::Simple;
 
 	connect(m_element->diagram()->project(), &QETProject::diagramRemoved,
-		this, &LinkSingleElementWidget::diagramWasRemovedFromProject);
+		this, &LinkSingleElementWidget::diagramWasRemovedFromProject,
+		Qt::UniqueConnection);
 	connect(m_element.data(), &Element::linkedElementChanged,
 		this, &LinkSingleElementWidget::updateUi, Qt::QueuedConnection);
 
@@ -171,6 +297,56 @@ void LinkSingleElementWidget::setElement(Element *element)
 */
 void LinkSingleElementWidget::apply()
 {
+		//A bridge and a wire may not meet through a link: a bar in the
+		//cabinet and a wire on the drawing are not one thing, whatever
+		//brings them to the same connection. Said here, where the link
+		//is made -- while a line is drawn nobody knows yet what it will
+		//meet.
+	if (m_element_to_link && m_element
+		&& BridgeManager::linkJoinsBridgeToWire(
+				m_element->diagram() ? m_element->diagram()->project() : nullptr,
+				m_element,
+				m_element_to_link))
+	{
+		QMessageBox::warning(this,
+							  tr("That link cannot be made"),
+							  tr("A bridge and a wire cannot be joined through these "
+								 "items: what one side carries and what the other "
+								 "carries are two different things.\n\n"
+								 "Connect a bridge to a bridge, or a wire to a wire."));
+		if (m_pending_qtwi) {
+			for (int i = 0 ; i < 6 ; ++i) {
+				m_pending_qtwi->setBackground(i, QBrush(Qt::white, Qt::NoBrush));
+			}
+		}
+		m_unlink = false;
+		m_element_to_link = nullptr;
+		m_pending_qtwi = nullptr;
+		m_pending_group_index = -1;
+		return;
+	}
+
+		//One bar of a bridge lies across one Klemmleiste, whatever
+		//sheet it stands on: a link joining bridges of two of them may
+		//not be made. Said here, where the link is made.
+	if (m_element_to_link && m_element
+		&& BridgeManager::linkJoinsDifferentStrips(
+				m_element->diagram() ? m_element->diagram()->project() : nullptr,
+				m_element, m_element_to_link))
+	{
+		QMessageBox::warning(this,
+							  tr("That link cannot be made"),
+							  tr("A bridge lies across one terminal strip: the "
+								 "bridges these items carry are of two of them, "
+								 "and a link would join them.\n\n"
+								 "Bring them into one terminal strip first."));
+		m_unlink = false;
+		m_element_to_link = nullptr;
+		m_pending_qtwi = nullptr;
+		m_pending_group_index = -1;
+		return;
+	}
+
 	QUndoCommand *undo = associatedUndo();
 	if (undo)
 		m_element->diagram()->undoStack().push(undo);
@@ -193,7 +369,11 @@ QUndoCommand *LinkSingleElementWidget::associatedUndo() const
 	if (m_element_to_link || m_unlink)
 	{
 		if (m_element_to_link) {
-			undo->setLink(m_element_to_link);
+				//A star keeps the reports it has and takes this one too
+			if (m_element->isReportStar())
+				undo->setLink(m_element->linkedElements() << m_element_to_link);
+			else
+				undo->setLink(m_element_to_link);
 			if (m_pending_group_index >= 0) {
 				undo->setGroupIndex(m_pending_group_index);
 			}
@@ -214,9 +394,9 @@ QUndoCommand *LinkSingleElementWidget::associatedUndo() const
 QString LinkSingleElementWidget::title() const
 {
 	if (m_element->elementData().m_type & ElementData::AllReport)
-		return tr("Report de folio");
+		return tr("Sheet reference");
 	else
-		return tr("Référence croisée (esclave)");
+		return tr("Cross-reference (slave)");
 }
 
 /**
@@ -232,6 +412,32 @@ void LinkSingleElementWidget::updateUi()
 		hideButtons();
 	else
 		showButtons();
+		//A pair cross-reference lives only through its link: unlinking it
+		//would leave an orphan drawing, so it is deleted instead
+	const bool orphan = m_element->isPairRepresentation()
+			&& !PairRepresentation::realOf(m_element.data());
+	if (m_element->isPairRepresentation() && !orphan)
+		ui->m_unlink_pb->hide();
+
+	if (m_pair_pb) {
+		const bool slave = m_element->elementData().m_type == ElementData::Slave
+				&& m_element->elementData().m_slave_type != ElementData::PLCSlave;
+		m_pair_pb->setVisible(slave && (m_element->isPairRepresentation() || !m_element->isFree()));
+		m_pair_pb->setText(orphan
+				? tr("Make it an ordinary contact (its real contact is gone)")
+				: m_element->isPairRepresentation()
+				? tr("Go to the real contact (this is its pair cross-reference)")
+				: tr("Show as pair cross-reference..."));
+	}
+	if (m_star_cb) {
+		const bool report = m_element->elementData().m_type & ElementData::AllReport;
+		m_star_cb->setVisible(report);
+		const QSignalBlocker blocker(m_star_cb);
+		m_star_cb->setChecked(report && m_element->isReportStar());
+			//A star takes more reports while it has some
+		if (report && m_element->isReportStar())
+			ui->m_search_field->show();
+	}
 	
 	buildTree();
 }
@@ -250,6 +456,7 @@ void LinkSingleElementWidget::buildTree()
 
 	if (m_element->elementData().m_type == ElementData::Slave)
 	{
+		m_full_masters.clear();
 		
 		for(const auto &elmt : elmt_vector)
 		{
@@ -289,6 +496,16 @@ void LinkSingleElementWidget::buildTree()
 			QTreeWidgetItem *qtwi = new QTreeWidgetItem(ui->m_tree_widget, str_list);
 			m_qtwi_elmt_hash.insert(qtwi, elmt);
 			m_qtwi_strl_hash.insert(qtwi, search_list);
+
+			// Check if this master is full
+			if (elmt->linkType() == Element::Master) {
+				MasterElement *me = qobject_cast<MasterElement*>(elmt);
+				if (me && me->isFull()) {
+					m_full_masters.insert(qtwi);
+					if (ui->m_hide_full_masters_cb->isChecked())
+						qtwi->setHidden(true);
+				}
+			}
 		}
 		
 		
@@ -353,10 +570,18 @@ void LinkSingleElementWidget::buildTree()
 		
 		QSettings settings;
 		QVariant v = settings.value(QStringLiteral("link-element-widget/report-state"));
-		if(!v.isNull())
-			ui->m_tree_widget->header()->restoreState(v.toByteArray());
+		auto *header = ui->m_tree_widget->header();
+		if (v.isNull() || !header->restoreState(v.toByteArray()))
+		{
+			// Keep logical column IDs stable for saved layouts, but show the
+			// folio identity first even when the candidate has no conductor.
+			for (int column = 5; column < 8; ++column)
+				header->moveSection(header->visualIndex(column), column - 5);
+			ui->m_tree_widget->resizeColumnToContents(5);
+			ui->m_tree_widget->resizeColumnToContents(6);
+		}
 	}
-	
+	addUnbuiltRows();
 	setUpCompleter();
 }
 
@@ -387,6 +612,9 @@ QVector <QPointer<Element>> LinkSingleElementWidget::availableElements()
 	if (!m_element->diagram() || !m_element->diagram()->project()) return elmt_vector;
 	
 	ElementProvider ep(m_element->diagram()->project());
+		//The folios not built yet (lazy folios) are listed from the
+		//project database by addUnbuiltRows(), without building them
+	ep.setBuiltOnly(true);
 	if (m_filter & ElementData::AllReport)
 		elmt_vector = ep.freeElement(m_filter);
 	else
@@ -410,11 +638,12 @@ QVector <QPointer<Element>> LinkSingleElementWidget::availableElements()
 				continue;
 			}
 
-			// If the master is full, we'll remove it from the list!
-			MasterElement *master = static_cast<MasterElement*>(elmt);
-			if (master->isFull()) {
-				elmt_vector.removeAt(i);
-			}
+				// A master at its declared limit stays in the list. Removing
+				// it made a full master indistinguishable from one that does
+				// not exist: the candidate simply was not there, with nothing
+				// to say why. The limit is advisory -- see the prompt in
+				// MasterPropertiesWidget::on_link_button_clicked() -- so the
+				// user decides, rather than the list deciding for them.
 		}
 	}
 	return elmt_vector;
@@ -447,6 +676,8 @@ void LinkSingleElementWidget::setUpCompleter()
 */
 void LinkSingleElementWidget::clearTreeWidget()
 {
+	m_pending_qtwi = nullptr;
+
 	while(ui->m_tree_widget->topLevelItemCount())
 	{
 		QTreeWidgetItem *qtwi = ui->m_tree_widget->takeTopLevelItem(0);
@@ -458,7 +689,9 @@ void LinkSingleElementWidget::clearTreeWidget()
 		delete qtwi;
 	
 	m_qtwi_elmt_hash.clear();
+	m_qtwi_uuid_hash.clear();
 	m_qtwi_strl_hash.clear();
+	m_full_masters.clear();
 }
 
 void LinkSingleElementWidget::setUpHeaderLabels()
@@ -472,18 +705,18 @@ void LinkSingleElementWidget::setUpHeaderLabels()
 		if (settings.value(QStringLiteral("genericpanel/folio"), false).toBool())
 		{
 			list << tr("Label")
-			     << tr("Commentaire")
-			     << tr("Label de folio")
+			     << tr("Annotation")
+			     << tr("Sheet label")
 			     << tr("Position")
-			     << tr("Titre de folio");
+			     << tr("Sheet title");
 		}
 		else
 		{
 			list << tr("Label")
-			     << tr("Commentaire")
-			     << tr("N° de folio")
+			     << tr("Annotation")
+			     << tr("Sheet no.")
 			     << tr("Position")
-			     << tr("Titre de folio");
+			     << tr("Sheet title");
 		}
 	}
 	
@@ -491,25 +724,25 @@ void LinkSingleElementWidget::setUpHeaderLabels()
 	{
 		if (settings.value(QStringLiteral("genericpanel/folio"), false).toBool())
 		{
-			list << tr("N° de fil")
-			     << tr("Fonction")
-			     << tr("Tension / Protocole")
-			     << tr("Couleur du conducteur")
-			     << tr("Section du conducteur")
-			     << tr("Label de folio")
+			list << tr("N° wire")
+			     << tr("Function")
+			     << tr("Voltage / Protocol")
+			     << tr("Conductor color")
+			     << tr("Conductor section")
+			     << tr("Sheet label")
 			     << tr("Position")
-			     << tr("Titre de folio");
+			     << tr("Sheet title");
 		}
 		else
 		{
-			list << tr("N° de fil")
-			     << tr("Fonction")
-			     << tr("Tension / Protocole")
-			     << tr("Couleur du conducteur")
-			     << tr("Section du conducteur")
-			     << tr("N° de folio")
+			list << tr("N° wire")
+			     << tr("Function")
+			     << tr("Voltage / Protocol")
+			     << tr("Conductor color")
+			     << tr("Conductor section")
+			     << tr("Sheet no.")
 			     << tr("Position")
-			     << tr("Titre de folio");
+			     << tr("Sheet title");
 		}
 	}
 	
@@ -545,8 +778,37 @@ void LinkSingleElementWidget::linkTriggered()
 	if(!m_qtwi_at_context_menu)
 		return;
 
-	m_element_to_link = m_qtwi_elmt_hash.value(m_qtwi_at_context_menu);
+	m_element_to_link = elementOf(m_qtwi_at_context_menu);
 	m_pending_group_index = -1;
+
+		//A device with a device type, in a project following the types:
+		//only one whose type has a free part for this contact, which then
+		//takes that part's terminals once linked
+	if (m_element->linkType() == Element::Slave && m_element_to_link
+		&& m_element_to_link->linkType() == Element::Master
+		&& DeviceTypeLink::limits(m_element_to_link))
+	{
+		if (DeviceTypeLink::refuses(m_element_to_link, m_element)) {
+			QMessageBox::warning(this, tr("That link cannot be made"),
+								 tr("This device has no free contact of this kind: every "
+									"part of its device type is drawn."));
+			m_element_to_link = nullptr;
+			return;
+		}
+		QPointer<Element> slave = m_element;
+		connect(m_element, &Element::linkedElementChanged, m_element, [slave]() {
+				//After the link's own step: the symbol is replaced
+			QTimer::singleShot(0, slave, [slave]() {
+				if (!slave || slave->linkedElements().isEmpty()) return;
+				Diagram *diagram = slave->diagram();
+				Element *fresh = DeviceTypeLink::takeNextFreePart(slave);
+				if (fresh && fresh != slave && diagram) {
+					diagram->clearSelection();
+					fresh->setSelected(true);
+				}
+			});
+		}, Qt::SingleShotConnection);
+	}
 
 	//If linking a slave to a master with contact groups, show group selection dialog
 	if (m_element->linkType() == Element::Slave
@@ -578,15 +840,15 @@ void LinkSingleElementWidget::linkTriggered()
 						.arg(io.address)
 						.arg(io.functionText);
 					if (used_indices.contains(i))
-						label += tr(" (déjà utilisé)");
+						label += tr(" (already used)");
 					items << label;
 				}
 
 				bool ok = false;
 				int selected = QInputDialog::getInt(
 					this,
-					tr("Sélectionner un IO PLC"),
-					tr("IO disponible:"),
+					tr("Select a PLC I/O"),
+					tr("Available I/O:"),
 					0, 0, plc_data.ios.size() - 1, 1, &ok);
 
 				if (ok && selected >= 0) {
@@ -667,6 +929,7 @@ void LinkSingleElementWidget::hideButtons()
 	ui->m_show_linked_pb->hide();
 	ui->m_show_this_pb->hide();
 	ui->m_search_field->show();
+	ui->m_hide_full_masters_cb->show();
 }
 
 /**
@@ -680,6 +943,7 @@ void LinkSingleElementWidget::showButtons()
 	ui->m_show_linked_pb->show();
 	ui->m_show_this_pb->show();
 	ui->m_search_field->hide();
+	ui->m_hide_full_masters_cb->hide();
 }
 
 void LinkSingleElementWidget::headerCustomContextMenuRequested(
@@ -721,7 +985,10 @@ void LinkSingleElementWidget::on_m_tree_widget_itemDoubleClicked(
 		m_showed_element->setHighlighted(false);
 	}
 	
-	Element *elmt = m_qtwi_elmt_hash.value(item);
+	Element *elmt = elementOf(item);
+	if (!elmt || !elmt->diagram()) {
+		return;
+	}
 	elmt->diagram()->showMe();
 	elmt->setHighlighted(true);
 	m_showed_element = elmt;
@@ -775,27 +1042,130 @@ void LinkSingleElementWidget::on_m_show_this_pb_clicked()
 	If arg1 is empty, show all items.
 	@param arg1
 */
-void LinkSingleElementWidget::on_m_search_field_textEdited(const QString &arg1)
+void LinkSingleElementWidget::on_m_search_field_textEdited(const QString &)
 {
-	//Show all items if arg1 is empty, if not hide all items
-	foreach(QTreeWidgetItem *qtwi, m_qtwi_elmt_hash.keys())
-		qtwi->setHidden(!arg1.isEmpty());
-	
-	QList <QTreeWidgetItem *> qtwi_list;
-	
-	foreach(QTreeWidgetItem *qtwi, m_qtwi_strl_hash.keys())
+	updateItemsVisibility();
+}
+
+void LinkSingleElementWidget::hideFullMastersToggled(bool checked)
+{
+	QSettings settings;
+	settings.setValue(QStringLiteral("link-element-widget/hideFullMasters"), checked);
+	updateItemsVisibility();
+}
+
+void LinkSingleElementWidget::updateItemsVisibility()
+{
+	const QString text = ui->m_search_field->text();
+	const bool hide_full = ui->m_hide_full_masters_cb->isChecked();
+
+	for (auto it = m_qtwi_strl_hash.cbegin(); it != m_qtwi_strl_hash.cend(); ++it)
 	{
-		foreach(QString str, m_qtwi_strl_hash.value(qtwi))
-		{
-			if(str.contains(arg1, Qt::CaseInsensitive))
-			{
-				qtwi_list << qtwi;
-				continue;
+		bool match = text.isEmpty();
+		if (!match) {
+			for (const QString &str : it.value()) {
+				if (str.contains(text, Qt::CaseInsensitive)) {
+					match = true;
+					break;
+				}
 			}
 		}
+		it.key()->setHidden(!match
+			|| (hide_full && m_full_masters.contains(it.key())));
 	}
-	
-	//Show items which match with arg1
-	foreach(QTreeWidgetItem *qtwi, qtwi_list)
-		qtwi->setHidden(false);
+}
+
+/**
+	@brief LinkSingleElementWidget::elementOf
+	@return the symbol of the row @p qtwi. A row of a folio not built yet
+	(lazy folios) has none until now: its folio is built, and only it.
+*/
+Element *LinkSingleElementWidget::elementOf(QTreeWidgetItem *qtwi)
+{
+	Element *element = m_qtwi_elmt_hash.value(qtwi);
+	if (!element && m_qtwi_uuid_hash.contains(qtwi)
+			&& m_element->diagram() && m_element->diagram()->project()) {
+		element = m_element->diagram()->project()->buildSymbol(m_qtwi_uuid_hash.value(qtwi));
+		if (element) {
+			m_qtwi_elmt_hash.insert(qtwi, element);
+		}
+	}
+	return element;
+}
+
+/**
+	@brief LinkSingleElementWidget::addUnbuiltRows
+	Add a row for each symbol to link on a folio not built yet (lazy
+	folios), read from the project database (#1842): filling the list
+	builds no folio. The same filters as availableElements(): free folio
+	reports, masters of the same kind (PLC or not). A full master is
+	marked as a built one is.
+*/
+void LinkSingleElementWidget::addUnbuiltRows()
+{
+	if (!m_element->isFree() && !m_unlink) {
+		return;
+	}
+	QETProject *project = m_element->diagram() ? m_element->diagram()->project() : nullptr;
+	if (!project) {
+		return;
+	}
+	const bool reports = m_filter & ElementData::AllReport;
+	const QList<projectDataBase::FolioSymbol> symbols = project->unbuiltSymbols(m_filter, reports);
+	if (symbols.isEmpty()) {
+		return;
+	}
+	QList<QUuid> uuids;
+	for (const auto &symbol : symbols)
+		uuids << symbol.uuid;
+	const QHash<QUuid, projectDataBase::LinkRow> rows = project->dataBase()->linkRows(uuids);
+	QHash<QUuid, Diagram *> folios;
+	for (Diagram *folio : project->folios())
+		folios.insert(folio->uuid(), folio);
+
+	const bool element_is_plc = (m_element->elementData().m_type == ElementData::Slave &&
+								 m_element->elementData().m_slave_type == ElementData::PLCSlave);
+	const QString plc = ElementData::masterTypeToString(ElementData::PLC);
+	QSettings settings;
+	const bool folio_label = settings.value(QStringLiteral("genericpanel/folio"), false).toBool();
+	for (const auto &symbol : symbols)
+	{
+		Diagram *diag = folios.value(symbol.folio);
+		if (!diag || !rows.contains(symbol.uuid)) {
+			continue;
+		}
+		const projectDataBase::LinkRow row = rows.value(symbol.uuid);
+		QStringList str_list;
+		if (reports) {
+			str_list << row.wire_number << row.wire_function << row.wire_voltage
+					 << row.wire_colour << row.wire_section;
+		} else {
+				//PLC slave to PLC master only, and the other way round
+			if (element_is_plc != (row.sub_kind == plc)) {
+				continue;
+			}
+			str_list << row.label << row.comment;
+		}
+		QStringList search_list;
+		for (const QString &text : std::as_const(str_list))
+			if (!text.isEmpty()) search_list << text;
+		if (folio_label) {
+			autonum::sequentialNumbers seq;
+			str_list << autonum::AssignVariables::formulaToLabel(
+							diag->border_and_titleblock.folio(), seq, diag, nullptr);
+		} else {
+			str_list << QString::number(diag->folioIndex() + 1);
+		}
+		str_list << row.position << diag->title();
+
+		auto *qtwi = new QTreeWidgetItem(ui->m_tree_widget, str_list);
+		m_qtwi_elmt_hash.insert(qtwi, nullptr);
+		m_qtwi_uuid_hash.insert(qtwi, symbol.uuid);
+		m_qtwi_strl_hash.insert(qtwi, search_list);
+		if (!reports && unbuiltMasterIsFull(project, symbol)) {
+			m_full_masters.insert(qtwi);
+			if (ui->m_hide_full_masters_cb->isChecked())
+				qtwi->setHidden(true);
+		}
+	}
 }

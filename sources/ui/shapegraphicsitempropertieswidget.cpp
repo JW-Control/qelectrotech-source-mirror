@@ -1,4 +1,4 @@
-﻿/*
+/*
 	Copyright 2006-2026 The QElectroTech Team
 	This file is part of QElectroTech.
 
@@ -17,12 +17,19 @@
 */
 
 #include "shapegraphicsitempropertieswidget.h"
+#include "../drawinglayers/drawinglayers.h"
+#include "../qetproject.h"
+#include "../qetunits.h"
+#include "../utils/linewidthbox.h"
+#include <QComboBox>
+#include <QGroupBox>
+#include <QHBoxLayout>
 
-#include "../QPropertyUndoCommand/qpropertyundocommand.h"
-#include "../diagram.h"
-#include "../lastusedstyle.h"
-#include "../qetgraphicsitem/qetshapeitem.h"
-#include "../ui_shapegraphicsitempropertieswidget.h"
+#include <QPropertyUndoCommand/qpropertyundocommand.h>
+#include <diagram.h>
+#include <lastusedstyle.h>
+#include <qetgraphicsitem/qetshapeitem.h>
+#include <ui_shapegraphicsitempropertieswidget.h>
 
 #include <QHash>
 
@@ -38,6 +45,13 @@ ShapeGraphicsItemPropertiesWidget::ShapeGraphicsItemPropertiesWidget(QetShapeIte
 	m_shape(nullptr)
 {
 	ui->setupUi(this);
+	auto* layer_box	   = new QGroupBox(tr("Layer"), this);
+	auto* layer_layout = new QHBoxLayout(layer_box);
+	m_layer_cb		   = new QComboBox(layer_box);
+	m_layer_cb->setObjectName(QStringLiteral("shapeLayerComboBox"));
+	layer_layout->addWidget(m_layer_cb);
+	ui->verticalLayout->addWidget(layer_box);
+	m_width_presets = LineWidthBox::addPresets(ui->m_size_dsb, this);
 	setItem(item);
 }
 
@@ -46,6 +60,13 @@ ShapeGraphicsItemPropertiesWidget::ShapeGraphicsItemPropertiesWidget(QList<QetSh
 	ui(new Ui::ShapeGraphicsItemPropertiesWidget)
 {
 	ui->setupUi(this);
+	auto* layer_box	   = new QGroupBox(tr("Layer"), this);
+	auto* layer_layout = new QHBoxLayout(layer_box);
+	m_layer_cb		   = new QComboBox(layer_box);
+	m_layer_cb->setObjectName(QStringLiteral("shapeLayerComboBox"));
+	layer_layout->addWidget(m_layer_cb);
+	ui->verticalLayout->addWidget(layer_box);
+	m_width_presets = LineWidthBox::addPresets(ui->m_size_dsb, this);
 	setItems(items_list);
 }
 
@@ -73,7 +94,8 @@ void ShapeGraphicsItemPropertiesWidget::setItem(QetShapeItem *shape)
 	}
 
 	m_shape = shape;
-	ui->m_close_polygon->setVisible(m_shape->shapeType() == QetShapeItem::Polygon);
+	ui->m_close_polygon->setVisible(m_shape->shapeType() == QetShapeItem::Polygon
+			|| m_shape->shapeType() == QetShapeItem::Path);
 	ui->m_filling_gb->setHidden(m_shape->shapeType() == QetShapeItem::Line);
 
 	updateUi();
@@ -124,6 +146,8 @@ void ShapeGraphicsItemPropertiesWidget::apply()
 	{
 		for (QPointer<QetShapeItem> qsi : m_shapes_list)
 		{
+			if (!qsi)
+				continue;
 			if (qsi->diagram()) {
 				d = qsi->diagram();
 				break;
@@ -164,11 +188,63 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 		{
 			QPropertyUndoCommand *undo = nullptr;
 
+			//Geometry
+			const bool hasGeometry = (m_shape->shapeType() == QetShapeItem::Line
+					|| m_shape->shapeType() == QetShapeItem::Rectangle
+					|| m_shape->shapeType() == QetShapeItem::Ellipse);
+			if (hasGeometry)
+			{
+				if (m_shape->shapeType() == QetShapeItem::Line)
+				{
+					const QLineF old_line = m_shape->line();
+					QLineF new_line = old_line;
+					new_line.setLength(ui->m_geom_dim1_dsb->value());
+
+					if (new_line != old_line)
+					{
+						undo = new QPropertyUndoCommand(m_shape, "line", old_line, new_line);
+						undo->setText(tr("Change the length of a line"));
+					}
+				}
+				else
+				{
+					const QRectF old_rect = m_shape->rect().normalized();
+					const bool isEllipse = (m_shape->shapeType() == QetShapeItem::Ellipse);
+					const qreal new_width  = isEllipse ? ui->m_geom_dim1_dsb->value() * 2.0 : ui->m_geom_dim1_dsb->value();
+					const qreal new_height = isEllipse ? ui->m_geom_dim2_dsb->value() * 2.0 : ui->m_geom_dim2_dsb->value();
+					// Anchored on the shape's own current top-left, not
+					// re-centered -- matches how the resize handle itself
+					// behaves (the opposite corner stays put while the
+					// dragged one moves), so typing a width/height here
+					// and dragging a handle agree on what "resizing" means.
+					const QRectF new_rect(old_rect.topLeft(), QSizeF(new_width, new_height));
+
+					if (new_rect != old_rect)
+					{
+						undo = new QPropertyUndoCommand(m_shape, "rect", old_rect, new_rect);
+						undo->setText(tr("Change the size of a shape"));
+					}
+				}
+
+				const qreal old_angle = m_shape->rotation();
+				const qreal new_angle = ui->m_geom_angle_dsb->value();
+				if (qAbs(old_angle - new_angle) > 0.05)
+				{
+					if (undo)
+						new QPropertyUndoCommand(m_shape, "rotation", old_angle, new_angle, undo);
+					else
+					{
+						undo = new QPropertyUndoCommand(m_shape, "rotation", old_angle, new_angle);
+						undo->setText(tr("Change the angle of a shape"));
+					}
+				}
+			}
+
 			QPen old_pen = m_shape->pen();
 			QPen new_pen = old_pen;
 
 			new_pen.setStyle(Qt::PenStyle(ui->m_style_cb->currentIndex() + 1));
-			new_pen.setWidthF(ui->m_size_dsb->value());
+			new_pen.setWidthF(widthPx());
 
 			if (ui->m_style_cb->currentIndex() ==5) {
 				new_pen.setDashPattern( QVector<qreal>() << 10 << 10 );
@@ -180,7 +256,7 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 			if (new_pen != old_pen)
 			{
 				undo = new QPropertyUndoCommand(m_shape, "pen", old_pen, new_pen);
-				undo->setText(tr("Modifier le trait d'une forme"));
+				undo->setText(tr("Edit line of a form"));
 				LastUsedStyle::setShapePen(new_pen);
 			}
 
@@ -196,7 +272,7 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 				else
 				{
 					undo = new QPropertyUndoCommand(m_shape, "brush", old_brush, new_brush);
-					undo->setText(tr("Modifier le remplissage d'une forme"));
+					undo->setText(tr("Edit filling a form"));
 				}
 				LastUsedStyle::setShapeBrush(new_brush);
 			}
@@ -208,16 +284,47 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 				else
 				{
 					undo = new QPropertyUndoCommand(m_shape, "close", m_shape->isClosed(), ui->m_close_polygon->isChecked(), undo);
-					undo->setText(tr("Fermer le polygone"));
+					undo->setText(tr("Close the polygon"));
 				}
 			}
 
+			if (m_layer_cb && m_shape)
+			{
+				const QString new_layer = m_layer_cb->currentData().toString();
+				if (new_layer != m_shape->layer())
+				{
+					if (m_shape->diagram() && m_shape->diagram()->project()
+						&& ! new_layer.isEmpty())
+					{
+						m_shape->diagram()->project()->ensureDrawingLayer(
+							new_layer);
+					}
+					if (undo)
+						new QPropertyUndoCommand(
+							m_shape,
+							"layer",
+							QVariant(m_shape->layer()),
+							QVariant(new_layer),
+							undo);
+					else
+					{
+						undo = new QPropertyUndoCommand(
+							m_shape,
+							"layer",
+							QVariant(m_shape->layer()),
+							QVariant(new_layer));
+						undo->setText(tr("Change the layer of a shape"));
+					}
+				}
+			}
 			return undo;
 		}
 		else if (!m_shapes_list.isEmpty()) //seberal shapes are edited
 		{
 			QUndoCommand *parent_undo = nullptr;
-			QetShapeItem *shape_ = m_shapes_list.first().data();
+			QetShapeItem *shape_ = firstShape();
+			if (!shape_)
+				return nullptr;
 
 				//Pen
 			QHash <QetShapeItem *, QPen> pen_H;
@@ -227,6 +334,8 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 			{
 				for (QPointer<QetShapeItem> qsi : m_shapes_list)
 				{
+					if (!qsi)
+						continue;
 					QPen pen = qsi->pen();
 
 					if (ui->m_style_cb->currentIndex() ==5) {
@@ -240,12 +349,14 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 			}
 
 			if (ui->m_size_dsb->value() > 0 &&
-				ui->m_size_dsb->value() != shape_->pen().widthF())
+				widthPx() != shape_->pen().widthF())
 			{
 				for (QPointer<QetShapeItem> qsi : m_shapes_list)
 				{
+					if (!qsi)
+						continue;
 					QPen pen = pen_H.contains(qsi) ? pen_H.value(qsi) : qsi->pen();
-					pen.setWidthF(ui->m_size_dsb->value());
+					pen.setWidthF(widthPx());
 					pen_H.insert(qsi, pen);
 				}
 			}
@@ -255,6 +366,8 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 			{
 				for (QPointer<QetShapeItem> qsi : m_shapes_list)
 				{
+					if (!qsi)
+						continue;
 					QPen pen = pen_H.contains(qsi) ? pen_H.value(qsi) : qsi->pen();
 					pen.setColor(c);
 					pen_H.insert(qsi, pen);
@@ -264,7 +377,7 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 			for (QPointer<QetShapeItem> qsi : pen_H.keys())
 			{
 				if (!parent_undo) {
-					parent_undo = new QUndoCommand(tr("Modifier une forme simple"));
+					parent_undo = new QUndoCommand(tr("Modify a simple form"));
 				}
 				new QPropertyUndoCommand(qsi, "pen", qsi->pen(), pen_H.value(qsi), parent_undo);
 			}
@@ -276,6 +389,8 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 			{
 				for (QPointer<QetShapeItem> qsi : m_shapes_list)
 				{
+					if (!qsi)
+						continue;
 					QBrush brush = qsi->brush();
 					brush.setStyle(Qt::BrushStyle(ui->m_brush_style_cb->currentIndex()));
 					brush_H.insert(qsi, brush);
@@ -287,6 +402,8 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 			{
 				for (QPointer<QetShapeItem> qsi : m_shapes_list)
 				{
+					if (!qsi)
+						continue;
 					QBrush brush = brush_H.contains(qsi) ? brush_H.value(qsi) : qsi->brush();
 					brush.setColor(c);
 					brush_H.insert(qsi, brush);
@@ -296,24 +413,56 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 			for (QPointer<QetShapeItem> qsi : brush_H.keys())
 			{
 				if (!parent_undo) {
-					parent_undo = new QUndoCommand(tr("Modifier une forme simple"));
+					parent_undo = new QUndoCommand(tr("Modify a simple form"));
 				}
 
 				new QPropertyUndoCommand(qsi, "brush", qsi->brush(), brush_H.value(qsi), parent_undo);
 			}
 
+			if (m_layer_cb)
+			{
+				const QString new_layer = m_layer_cb->currentData().toString();
+				Diagram*	  d			= nullptr;
+				for (QPointer<QetShapeItem> qsi : m_shapes_list)
+				{
+					if (qsi && qsi->diagram())
+					{
+						d = qsi->diagram();
+						break;
+					}
+				}
+				if (d && d->project() && ! new_layer.isEmpty())
+				{
+					d->project()->ensureDrawingLayer(new_layer);
+				}
+				for (QPointer<QetShapeItem> qsi : m_shapes_list)
+				{
+					if (qsi && qsi->layer() != new_layer)
+					{
+						if (! parent_undo)
+							parent_undo = new QUndoCommand(
+								tr("Change the layer of multiple shapes"));
+						new QPropertyUndoCommand(
+							qsi.data(),
+							"layer",
+							QVariant(qsi->layer()),
+							QVariant(new_layer),
+							parent_undo);
+					}
+				}
+			}
 			return parent_undo;
 		}
 	}
 		//In mode not live edit, only one shape can be edited
 	else if (m_shapes_list.isEmpty())
 	{
-		QUndoCommand *undo = new QUndoCommand(tr("Modifier les propriétés d'une forme simple"));
+		QUndoCommand *undo = new QUndoCommand(tr("Modify the properties of a simple form"));
 		QPen old_pen = m_shape->pen();
 		QPen new_pen = old_pen;
 
 		new_pen.setStyle(Qt::PenStyle(ui->m_style_cb->currentIndex() + 1));
-		new_pen.setWidthF(ui->m_size_dsb->value());
+		new_pen.setWidthF(widthPx());
 
 		if (ui->m_style_cb->currentIndex() ==5) {
 			new_pen.setDashPattern( QVector<qreal>() << 10 << 10 );
@@ -341,6 +490,25 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 			QPropertyUndoCommand(m_shape, "close", m_shape->isClosed(), ui->m_close_polygon->isChecked(), undo);
 		}
 
+		if (m_layer_cb && m_shape)
+		{
+			const QString new_layer = m_layer_cb->currentData().toString();
+			if (new_layer != m_shape->layer())
+			{
+				if (m_shape->diagram() && m_shape->diagram()->project()
+					&& ! new_layer.isEmpty())
+				{
+					m_shape->diagram()->project()->ensureDrawingLayer(
+						new_layer);
+				}
+				new QPropertyUndoCommand(
+					m_shape,
+					"layer",
+					QVariant(m_shape->layer()),
+					QVariant(new_layer),
+					undo);
+			}
+		}
 		if (undo->childCount()) {
 			return undo;
 		} else {
@@ -349,6 +517,69 @@ QUndoCommand* ShapeGraphicsItemPropertiesWidget::associatedUndo() const
 		}
 	}
 	return nullptr;
+}
+
+/**
+	@return the shape being edited, the first one of a selection
+*/
+QetShapeItem *ShapeGraphicsItemPropertiesWidget::firstShape() const
+{
+	if (m_shape)
+		return m_shape;
+	for (const QPointer<QetShapeItem> &qsi : m_shapes_list) {
+		if (qsi)
+			return qsi;
+	}
+	return nullptr;
+}
+
+/**
+	@return the pixels per millimetre of the project of the shape(s) being
+	edited when it is drawn to scale (the first shape of a selection), 0 for
+	a pixel project or a shape that is not on a folio
+*/
+qreal ShapeGraphicsItemPropertiesWidget::pxPerMm() const
+{
+	const QetShapeItem *shape = firstShape();
+	if (!shape || !shape->diagram() || !shape->diagram()->project())
+		return 0;
+	return shape->diagram()->project()->paperPxPerMm();
+}
+
+/**
+	@brief ShapeGraphicsItemPropertiesWidget::setWidthInMm
+	In a project drawn to scale the width of the line is shown and typed
+	in mm, with the ISO 128-20 series as presets; what is stored stays px
+	(10 / M px per mm). Elsewhere it is px as it always was.
+	@param px_per_mm : QETProject::paperPxPerMm(), 0 for px
+*/
+void ShapeGraphicsItemPropertiesWidget::setWidthInMm(qreal px_per_mm)
+{
+	if (qFuzzyCompare(1 + px_per_mm, 1 + m_px_per_mm))
+		return;
+	m_px_per_mm = px_per_mm;
+	LineWidthBox::configure(ui->m_size_dsb, m_width_presets, px_per_mm, 0.2, 50, 1);
+}
+
+/**
+	@brief ShapeGraphicsItemPropertiesWidget::showWidth
+	@param px : the width of the pen, stored in px
+*/
+void ShapeGraphicsItemPropertiesWidget::showWidth(qreal px)
+{
+	LineWidthBox::setPx(ui->m_size_dsb, m_px_per_mm, px);
+}
+
+/**
+	@return the width typed, in px. The box shows mm with two decimals, so a
+	width stored in px that does not fit them (1 px at M = 3 is 0.33 mm) is
+	kept as it is until the user types another.
+*/
+qreal ShapeGraphicsItemPropertiesWidget::widthPx() const
+{
+	const QetShapeItem *shape = firstShape();
+	return LineWidthBox::px(ui->m_size_dsb, m_px_per_mm,
+							shape ? shape->pen().widthF() : 0);
 }
 
 /**
@@ -363,17 +594,47 @@ void ShapeGraphicsItemPropertiesWidget::updateUi()
 		//Disconnect every connections of editor widgets
 		//to avoid an unwanted edition (QSpinBox emit valueChanged no matter if changer by user or by program)
 	clearEditConnection();
+	setWidthInMm(pxPerMm());
 
 	if (m_shape)
 	{
+		//Geometry
+		const bool hasGeometry = (m_shape->shapeType() == QetShapeItem::Line
+				|| m_shape->shapeType() == QetShapeItem::Rectangle
+				|| m_shape->shapeType() == QetShapeItem::Ellipse);
+		ui->m_geometry_gb->setVisible(hasGeometry);
+		if (hasGeometry)
+		{
+			ui->m_geom_angle_dsb->setValue(m_shape->rotation());
+
+			if (m_shape->shapeType() == QetShapeItem::Line)
+			{
+				ui->m_geom_dim1_label->setText(tr("Length"));
+				ui->m_geom_dim1_dsb->setValue(m_shape->line().length());
+				ui->m_geom_dim2_label->setVisible(false);
+				ui->m_geom_dim2_dsb->setVisible(false);
+			}
+			else
+			{
+				const QRectF r = m_shape->rect().normalized();
+				const bool isEllipse = (m_shape->shapeType() == QetShapeItem::Ellipse);
+				ui->m_geom_dim1_label->setText(isEllipse ? tr("X radius") : tr("Width"));
+				ui->m_geom_dim2_label->setText(isEllipse ? tr("Y radius") : tr("Height"));
+				ui->m_geom_dim1_dsb->setValue(isEllipse ? r.width() / 2.0 : r.width());
+				ui->m_geom_dim2_dsb->setValue(isEllipse ? r.height() / 2.0 : r.height());
+				ui->m_geom_dim2_label->setVisible(true);
+				ui->m_geom_dim2_dsb->setVisible(true);
+			}
+		}
+
 		//Pen
 		ui->m_style_cb->setCurrentIndex(static_cast<int>(m_shape->pen().style()) - 1);
-		ui->m_size_dsb ->setValue(m_shape->pen().widthF());
+		showWidth(m_shape->pen().widthF());
 		ui->m_color_kpb->setColor(m_shape->pen().color());
 		ui->m_color_kpb->setColor(m_shape->pen().color());
 
 		//Brush
-		if (m_shape->shapeType() == QetShapeItem::Polygon)
+		if (m_shape->shapeType() == QetShapeItem::Polygon || m_shape->shapeType() == QetShapeItem::Path)
 			ui->m_filling_gb->setVisible(m_shape->isClosed());
 
 		ui->m_brush_style_cb->setCurrentIndex(static_cast<int>(m_shape->brush().style()));
@@ -384,6 +645,7 @@ void ShapeGraphicsItemPropertiesWidget::updateUi()
 	}
 	else if (m_shapes_list.size() >= 2)
 	{
+		ui->m_geometry_gb->setVisible(false);
 		ui->m_close_polygon->setHidden(true);
 		bool same = true;
 			//Pen
@@ -404,7 +666,10 @@ void ShapeGraphicsItemPropertiesWidget::updateUi()
 				break;
 			}
 		}
-		ui->m_size_dsb->setValue(same ? pw : 0);
+		if (same)
+			showWidth(pw);
+		else
+			LineWidthBox::setMixed(ui->m_size_dsb, m_px_per_mm);
 
 		same = true;
 		QColor pc = m_shapes_list.first()->pen().color();
@@ -443,6 +708,37 @@ void ShapeGraphicsItemPropertiesWidget::updateUi()
 		ui->m_close_polygon->setChecked(false);
 	}
 
+	if (m_layer_cb)
+	{
+		m_layer_cb->blockSignals(true);
+		m_layer_cb->clear();
+		m_layer_cb->addItem(tr("<None>"), QString());
+		Diagram*		   d = m_shape ?
+								   m_shape->diagram() :
+								   (! m_shapes_list.isEmpty() && m_shapes_list.first() ?
+										m_shapes_list.first()->diagram() :
+										nullptr);
+		DrawingLayers::Set dlayers;
+		if (d && d->project()) { dlayers = d->project()->drawingLayers(); }
+		for (const auto& pair : DrawingLayers::availableLayerChoices(dlayers))
+		{
+			const QString label =
+				pair.second.isEmpty() ?
+					pair.first :
+					QStringLiteral("%1 - %2").arg(pair.first, pair.second);
+			m_layer_cb->addItem(label, pair.first);
+		}
+		const QString cur_layer =
+			m_shape ? m_shape->layer() :
+					  (! m_shapes_list.isEmpty() && m_shapes_list.first() ?
+						   m_shapes_list.first()->layer() :
+						   QString());
+		const int idx = m_layer_cb->findData(cur_layer);
+		if (idx >= 0) m_layer_cb->setCurrentIndex(idx);
+		else
+			m_layer_cb->setCurrentIndex(0);
+		m_layer_cb->blockSignals(false);
+	}
 	setUpEditConnection();
 }
 
@@ -477,6 +773,15 @@ void ShapeGraphicsItemPropertiesWidget::setUpEditConnection()
 
 	if (m_shape || !m_shapes_list.isEmpty())
 	{
+		m_edit_connection << connect (ui->m_geom_dim1_dsb, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+									  this, &ShapeGraphicsItemPropertiesWidget::apply);
+
+		m_edit_connection << connect (ui->m_geom_dim2_dsb, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+									  this, &ShapeGraphicsItemPropertiesWidget::apply);
+
+		m_edit_connection << connect (ui->m_geom_angle_dsb, QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+									  this, &ShapeGraphicsItemPropertiesWidget::apply);
+
 		m_edit_connection << connect (ui->m_style_cb, QOverload<int>::of(&QComboBox::activated),
 									  this, &ShapeGraphicsItemPropertiesWidget::apply);
 
@@ -494,15 +799,32 @@ void ShapeGraphicsItemPropertiesWidget::setUpEditConnection()
 
 		m_edit_connection << connect (ui->m_close_polygon, &QCheckBox::clicked,
 									  this, &ShapeGraphicsItemPropertiesWidget::apply);
+		if (m_layer_cb)
+		{
+			m_edit_connection << connect(
+				m_layer_cb,
+				QOverload<int>::of(&QComboBox::currentIndexChanged),
+				this,
+				&ShapeGraphicsItemPropertiesWidget::apply);
+		}
 
-		m_edit_connection << connect (m_shape, &QetShapeItem::penChanged,
-									  this, &ShapeGraphicsItemPropertiesWidget::updateUi);
+		if (m_shape)
+		{
+			m_edit_connection << connect (m_shape, &QetShapeItem::penChanged,
+										  this, &ShapeGraphicsItemPropertiesWidget::updateUi);
 
-		m_edit_connection << connect (m_shape, &QetShapeItem::closeChanged,
-									  this, &ShapeGraphicsItemPropertiesWidget::updateUi);
+			m_edit_connection << connect (m_shape, &QetShapeItem::closeChanged,
+										  this, &ShapeGraphicsItemPropertiesWidget::updateUi);
 
-		m_edit_connection << connect (m_shape, &QetShapeItem::brushChanged,
-									  this, &ShapeGraphicsItemPropertiesWidget::updateUi);
+			m_edit_connection << connect (m_shape, &QetShapeItem::brushChanged,
+										  this, &ShapeGraphicsItemPropertiesWidget::updateUi);
+
+			m_edit_connection << connect (m_shape, &QetShapeItem::geometryChanged,
+										  this, &ShapeGraphicsItemPropertiesWidget::updateUi);
+
+			m_edit_connection << connect (m_shape, &QetShapeItem::transformChanged,
+										  this, &ShapeGraphicsItemPropertiesWidget::updateUi);
+		}
 
 	}
 }

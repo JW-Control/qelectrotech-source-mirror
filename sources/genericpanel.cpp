@@ -21,10 +21,16 @@
 #include "qetapp.h"
 #include "qeticons.h"
 #include "qetproject.h"
+#include "bordertitleblock.h"
+#include "utils/qetsettings.h"
 #include "titleblock/templatelocation.h"
 #include "titleblock/templatescollection.h"
 
+#include <QPointer>
+#include <QTimer>
 #include <QTreeWidgetItem>
+
+#include <functional>
 
 /**
 	Constructor
@@ -35,7 +41,7 @@ GenericPanel::GenericPanel(QWidget *parent) :
 	first_activation_(true)
 {
 	header() -> hide();
-	setIconSize(QSize(50, 50));
+	setIconSize(QSize(16, 16));
 }
 
 /**
@@ -202,6 +208,9 @@ QTreeWidgetItem *GenericPanel::updateProjectItem(QTreeWidgetItem *project_qtwi,
 			project,&QETProject::projectInformationsChanged,
 			this,&GenericPanel::projectInformationsChanged);
 		connect(
+			project,&QETProject::projectModified,
+			this,&GenericPanel::projectModified);
+		connect(
 			project,&QETProject::readOnlyChanged,
 			this,&GenericPanel::projectInformationsChanged);
 	}
@@ -212,15 +221,14 @@ QTreeWidgetItem *GenericPanel::updateProjectItem(QTreeWidgetItem *project_qtwi,
 	QString final_tooltip = QDir::toNativeSeparators(project -> filePath());
 	if (final_tooltip.isEmpty()) {
 		final_tooltip = tr(
-			"Pas de fichier",
+			"No file",
 			"tooltip for a file-less project in the element panel"
 		);
 	}
 	project_qtwi -> setToolTip(0, final_tooltip);
-	QString project_whatsthis = tr("Ceci est un projet QElectroTech, "
-		"c'est-à-dire un fichier d'extension .qet regroupant "
-		"plusieurs folios. Il embarque également les éléments et "
-		"modèles de cartouches utilisés dans ces folios.",
+	QString project_whatsthis = tr("This is a QElectroTech project, ie. a .qet file "
+		"containing several sheets. It also embeds elements and "
+		"title block templates used in the sheets.",
 		"\"What's this\" tip");
 	project_qtwi -> setWhatsThis(0, project_whatsthis);
 	return(updateItem(project_qtwi, options, freshly_created));
@@ -253,18 +261,12 @@ QTreeWidgetItem *GenericPanel::fillProjectItem(QTreeWidgetItem *project_qtwi,
 				project,&QETProject::projectDiagramsOrderChanged,
 				this,&GenericPanel::projectDiagramsOrderChanged);
 		} else {
-			// remove diagrams unknown to the project (presumably removed)
-			removeObsoleteItems(project -> diagrams(),
-					    project_qtwi, QET::Diagram, false);
+			// remove diagrams unknown to the project (presumably removed),
+			// including those under a folio group row
+			removeObsoleteItems(project -> folios(),
+					    project_qtwi, QET::Diagram, true);
 		}
-		int index = 0;
-		foreach (Diagram *diagram, project -> diagrams()) {
-			QTreeWidgetItem *diagram_qtwi = addDiagram(diagram,
-								   nullptr,
-								   options);
-			project_qtwi -> insertChild(index, diagram_qtwi);
-			++ index;
-		}
+		layoutFolioItems(project_qtwi, project, options);
 	}
 	
 	if (options & AddChildTemplatesCollection) {
@@ -280,6 +282,207 @@ QTreeWidgetItem *GenericPanel::fillProjectItem(QTreeWidgetItem *project_qtwi,
 	}
 
 	return(fillItem(project_qtwi, options, freshly_created));
+}
+
+/**
+	@brief GenericPanel::folioGroupPaths
+	Where each folio sits in the project panel: the group and sub-group
+	rows above it, outermost first (#1878 C9). A folio's group and
+	sub-group are the ones its title block resolves (its own, else its
+	plant and location, as %{folio_group} and %{folio_subgroup}).
+
+	A level is shown only where it splits folios apart: when every folio
+	has the same group (all empty, or all "=A1"), there is no group row,
+	and likewise for the sub-groups of one group. A folio with an empty
+	group or sub-group sits directly under the row above. So a project
+	that uses no groups, or puts every folio in the same place, is
+	listed flat as before.
+	@param folios : the project's folios, in project order
+	@return one path per folio, in the same order; each entry is a level
+	tag ('g' group, 's' sub-group) followed by the name
+*/
+QList<QStringList> GenericPanel::folioGroupPaths(const QList<Diagram *> &folios)
+{
+	QStringList groups, subgroups;
+		//The rule of TitleBlockProperties::resolvedFolioGroup() and
+		//resolvedFolioSubgroup(), read field by field: this runs for every
+		//folio each time one folio's title block changes
+	for (Diagram *diagram : folios) {
+		const BorderTitleBlock &tb = diagram -> border_and_titleblock;
+		const QString group = tb.folioGroup();
+		const QString subgroup = tb.folioSubgroup();
+		groups    << (group.isEmpty() ? tb.plant() : group);
+		subgroups << (subgroup.isEmpty() ? tb.locmach() : subgroup);
+	}
+
+	const bool show_groups = QSet<QString>(groups.cbegin(), groups.cend())
+				 .size() > 1;
+
+		// sub-groups are compared among the folios of one group
+	QHash<QString, QSet<QString>> subgroups_per_group;
+	for (int i = 0 ; i < folios.size() ; ++ i) {
+		const QString bucket = show_groups ? groups.at(i) : QString();
+		subgroups_per_group[bucket].insert(subgroups.at(i));
+	}
+
+	QList<QStringList> paths;
+	for (int i = 0 ; i < folios.size() ; ++ i) {
+		QStringList path;
+		const QString bucket = show_groups ? groups.at(i) : QString();
+		if (show_groups && !groups.at(i).isEmpty())
+			path << QStringLiteral("g") + groups.at(i);
+		if (subgroups_per_group.value(bucket).size() > 1
+			&& !subgroups.at(i).isEmpty())
+			path << QStringLiteral("s") + subgroups.at(i);
+		paths << path;
+	}
+	return paths;
+}
+
+/**
+	@brief GenericPanel::layoutFolioItems
+	Put the rows of the folios of \a project under \a project_qtwi, in
+	project order, under group and sub-group rows where the folios are
+	grouped (@see folioGroupPaths()). Group rows come in the order of
+	their first folio. Rows of groups that are folded stay folded.
+	@param project_qtwi
+	@param project
+	@param options
+*/
+void GenericPanel::layoutFolioItems(QTreeWidgetItem *project_qtwi,
+				    QETProject *project,
+				    PanelOptions options)
+{
+		//A folio's entry shows its own data (title, folio label):
+		//folios(), which does not build the folios' items
+	const QList<Diagram *> folios = project -> folios();
+		// the tree is a setting, off by default: the folios are then flat
+	const QList<QStringList> paths = QetSettings::foliosListedByGroup()
+		? folioGroupPaths(folios)
+		: QList<QStringList>(folios.size());
+
+		// the rows as they should be, and as they are: one entry per row,
+		// depth first. When nothing moved, leave the rows alone (labels
+		// were brought up to date by addDiagram()), so the current row and
+		// the selection stay as they are
+	QStringList wanted;
+	{
+		QSet<QString> seen;
+		for (int i = 0 ; i < folios.size() ; ++ i) {
+			QString key;
+			for (const QString &level : paths.at(i)) {
+				key += QLatin1Char('\x1f') + level;
+				if (!seen.contains(key)) {
+					seen.insert(key);
+					wanted << QStringLiteral("row") + key;
+				}
+			}
+			wanted << QStringLiteral("folio %1%2").arg(
+				reinterpret_cast<quintptr>(folios.at(i))).arg(key);
+		}
+	}
+	QStringList current;
+	bool all_present = true;
+	for (Diagram *diagram : folios) {
+		QTreeWidgetItem *diagram_qtwi = diagrams_.value(diagram);
+		if (!diagram_qtwi || !diagram_qtwi -> parent())
+			all_present = false;
+	}
+	if (all_present) {
+		std::function<void(QTreeWidgetItem *, const QString &)> walk =
+			[&](QTreeWidgetItem *item, const QString &key) {
+			for (int i = 0 ; i < item -> childCount() ; ++ i) {
+				QTreeWidgetItem *child = item -> child(i);
+				if (child -> type() == QET::FolioGroup) {
+					const QString row_key =
+						child -> data(0, GenericPanel::Item).toString();
+					current << QStringLiteral("row") + row_key;
+					walk(child, row_key);
+				} else if (child -> type() == QET::Diagram) {
+					current << QStringLiteral("folio %1%2").arg(
+						reinterpret_cast<quintptr>(
+							valueForItem<Diagram *>(child))).arg(key);
+				}
+			}
+		};
+		walk(project_qtwi, QString());
+		if (current == wanted) {
+			for (Diagram *diagram : folios) {
+				addDiagram(diagram, nullptr, options);
+			}
+			return;
+		}
+	}
+
+		// remember the current and selected folios: taking their rows out
+		// of the tree loses both
+	QTreeWidgetItem *current_qtwi = currentItem();
+	Diagram *current_folio = (current_qtwi && current_qtwi -> type() == QET::Diagram)
+		? valueForItem<Diagram *>(current_qtwi) : nullptr;
+	QList<Diagram *> selected_folios;
+	for (Diagram *diagram : folios) {
+		QTreeWidgetItem *diagram_qtwi = diagrams_.value(diagram);
+		if (diagram_qtwi && diagram_qtwi -> isSelected())
+			selected_folios << diagram;
+	}
+
+		// remember which group rows were folded, then take the rows apart
+	QSet<QString> folded;
+	for (QTreeWidgetItem *group_qtwi :
+		 childItems(project_qtwi, QET::FolioGroup, true)) {
+		if (!group_qtwi -> isExpanded())
+			folded.insert(group_qtwi -> data(0, GenericPanel::Item)
+					      .toString());
+	}
+	QList<QTreeWidgetItem *> diagram_qtwis;
+	for (Diagram *diagram : folios) {
+		QTreeWidgetItem *diagram_qtwi = addDiagram(diagram, nullptr, options);
+		if (QTreeWidgetItem *parent = diagram_qtwi -> parent())
+			parent -> removeChild(diagram_qtwi);
+		diagram_qtwis << diagram_qtwi;
+	}
+		// the group rows now hold no folio: deleting them deletes nothing else
+	for (QTreeWidgetItem *group_qtwi :
+		 childItems(project_qtwi, QET::FolioGroup, false)) {
+		delete group_qtwi;
+	}
+
+	QHash<QString, QTreeWidgetItem *> group_rows;
+	int index = 0; // next place among the project's own children
+	for (int i = 0 ; i < folios.size() ; ++ i) {
+		QTreeWidgetItem *parent = project_qtwi;
+		QString key;
+		for (const QString &level : paths.at(i)) {
+			key += QLatin1Char('\x1f') + level;
+			QTreeWidgetItem *row = group_rows.value(key);
+			if (!row) {
+				row = makeItem(QET::FolioGroup, nullptr, level.mid(1));
+				row -> setData(0, GenericPanel::Item, key);
+				row -> setToolTip(0, level.startsWith(QLatin1Char('g'))
+					? tr("Folio group: %1").arg(level.mid(1))
+					: tr("Folio sub-group: %1").arg(level.mid(1)));
+				if (parent == project_qtwi)
+					project_qtwi -> insertChild(index ++, row);
+				else
+					parent -> addChild(row);
+				row -> setExpanded(!folded.contains(key));
+				group_rows.insert(key, row);
+			}
+			parent = row;
+		}
+		QTreeWidgetItem *diagram_qtwi = diagram_qtwis.at(i);
+		if (parent == project_qtwi)
+			project_qtwi -> insertChild(index ++, diagram_qtwi);
+		else
+			parent -> addChild(diagram_qtwi);
+	}
+
+	if (current_folio)
+		if (QTreeWidgetItem *diagram_qtwi = diagrams_.value(current_folio))
+			setCurrentItem(diagram_qtwi, 0, QItemSelectionModel::NoUpdate);
+	for (Diagram *diagram : selected_folios)
+		if (QTreeWidgetItem *diagram_qtwi = diagrams_.value(diagram))
+			diagram_qtwi -> setSelected(true);
 }
 
 /**
@@ -347,7 +550,7 @@ QTreeWidgetItem *GenericPanel::updateDiagramItem(QTreeWidgetItem *diagram_qtwi,
 	QString displayed_title = diagram -> title();
 	if (displayed_title.isEmpty())
 	{
-		displayed_title = tr("Folio sans titre",
+		displayed_title = tr("Untitled sheet",
 				     "Fallback label when a diagram has no title");
 	}
 
@@ -497,7 +700,7 @@ QTreeWidgetItem *GenericPanel::updateTemplatesCollectionItem(
 		PanelOptions options,
 		bool freshly_created) {
 	QString label = tbt_collection -> title();
-	if (label.isEmpty()) label = tr("Modèles de cartouche");
+	if (label.isEmpty()) label = tr("Title block templates");
 	
 	tbt_collection_qtwi -> setText(0, label);
 	tbt_collection_qtwi -> setToolTip(0,
@@ -635,11 +838,11 @@ QTreeWidgetItem *GenericPanel::updateTemplateItem(
 		PanelOptions options,
 		bool freshly_created) {
 	tb_template_qtwi -> setText(0,
-		tr("Modèle \"%1\"",
+		tr("\"%1\" template",
 		   "used to display a title block template").arg(
 					    tb_template.name()));
 	QString tbt_whatsthis = tr(
-		"Ceci est un modèle de cartouche, qui peut être appliqué à un folio.",
+		"This is a title block template, which can be applied to a sheet.",
 		"\"What's this\" tip"
 	);
 	tb_template_qtwi -> setWhatsThis(0, tbt_whatsthis);
@@ -696,7 +899,13 @@ QTreeWidgetItem *GenericPanel::updateItem(QTreeWidgetItem *qtwi,
 					  bool freshly_created) {
 	Q_UNUSED(options);
 	Q_UNUSED(freshly_created);
-	QApplication::processEvents();
+		//No QApplication::processEvents() here. It dates from when this
+		//panel also listed the whole element collection, to keep the
+		//window alive while that reloaded; the collection has its own
+		//panel now. Running the event loop from inside the panel's own
+		//methods let a pending deleteLater() destroy the panel while
+		//addProject() was still using it: closing QElectroTech without
+		//saving an edited project read freed memory.
 	return(qtwi);
 }
 
@@ -728,13 +937,40 @@ void GenericPanel::projectInformationsChanged(QETProject *project) {
 }
 
 /**
+	@brief GenericPanel::projectModified
+	@param project
+	The project's row says "[modified]" as its undo stack sits away from
+	the saved state (pathNameTitle()). The row is set again alone: what
+	the rest of the tree shows did not change.
+*/
+void GenericPanel::projectModified(QETProject *project, bool) {
+	if (QTreeWidgetItem *project_qtwi = itemForProject(project)) {
+		project_qtwi -> setText(0, project -> pathNameTitle());
+	}
+}
+
+/**
 	@brief GenericPanel::diagramAdded
 	@param project
-	@param diagram (unused)
+	@param diagram the newly added diagram to select in the tree
 */
 void GenericPanel::diagramAdded(QETProject *project, Diagram *diagram) {
-	Q_UNUSED(diagram)
 	addProject(project, nullptr, GenericPanel::AddChildDiagrams);
+	if (diagram) {
+		QTreeWidgetItem *projectItem = itemForProject(project);
+		if (projectItem) {
+				// the folio may sit under a folio group row
+			for (QTreeWidgetItem *child :
+				 childItems(projectItem, QET::Diagram, true)) {
+				if (valueForItem<Diagram *>(child) == diagram) {
+					clearSelection();
+					setCurrentItem(child);
+					child->setSelected(true);
+					break;
+				}
+			}
+		}
+	}
 	emit(panelContentChanged());
 }
 
@@ -759,36 +995,21 @@ void GenericPanel::projectDiagramsOrderChanged(QETProject *project,
 					       int from,
 					       int to)
 {
+	Q_UNUSED(from)
 	// get the item representing the provided project
 	QTreeWidgetItem *qtwi_project = itemForProject(project);
 	if (!qtwi_project) return;
-	
-	// get the item representing the moved diagram
-	QTreeWidgetItem *moved_qtwi_diagram = qtwi_project -> child(from);
-	if (!moved_qtwi_diagram) return;
-	
-	// remove the QTWI then insert it back at the adequate location
-	qtwi_project -> removeChild (moved_qtwi_diagram);
-	qtwi_project -> insertChild (to, moved_qtwi_diagram);
-	
-	// update the QTWI labels because they may display the folio index
-	for (int i = qMin(from, to); i < qMax(from, to) + 1; i++)
-	{
-		QTreeWidgetItem *qtwi_diagram = qtwi_project -> child(i);
-		if (!qtwi_diagram) continue;
 
-		Diagram *diagram = valueForItem<Diagram *>(qtwi_diagram);
-		if (diagram)
-			updateDiagramItem(qtwi_diagram, diagram);
-	}
-	
+		// put the rows in the new order, under their folio group rows if
+		// any (#1878 C9). The project's own refresh may have done it
+		// already, then this changes nothing
+	const QList<Diagram *> folios = project -> folios();
+	layoutFolioItems(qtwi_project, project);
+
 		// select the moved diagram
-	if(m_selected_item){
-		setCurrentItem(moved_qtwi_diagram);
-	}
-	else{
-		setCurrentItem(qtwi_project -> child(from));
-	}
+	if (to >= 0 && to < folios.size())
+		if (QTreeWidgetItem *moved = diagrams_.value(folios.at(to)))
+			setCurrentItem(moved);
 	m_selected_item = nullptr;
 
 	emit(panelContentChanged());
@@ -801,6 +1022,24 @@ void GenericPanel::projectDiagramsOrderChanged(QETProject *project,
 */
 void GenericPanel::diagramTitleChanged(Diagram *diagram) {
 	GenericPanel::addDiagram(diagram);
+
+		// a new group, sub-group, plant or location may move this folio,
+		// or another one when a level appears or goes (#1878 C9). Lay the
+		// rows out once, after the change: renumbering sends this for
+		// every folio in a row
+	QETProject *project = diagram ? diagram -> project() : nullptr;
+	if (project && QetSettings::foliosListedByGroup()
+		&& !m_layout_pending.contains(project)) {
+		m_layout_pending << project;
+		QPointer<QETProject> guarded(project);
+		QTimer::singleShot(0, this, [this, guarded, project]() {
+			m_layout_pending.remove(project);
+			if (!guarded) return;
+			if (QTreeWidgetItem *project_qtwi = itemForProject(guarded))
+				layoutFolioItems(project_qtwi, guarded);
+			emit(panelContentChanged());
+		});
+	}
 	emit(panelContentChanged());
 }
 
@@ -849,6 +1088,7 @@ QString GenericPanel::defaultText(QET::ItemType type) {
 			return("title block templates collection");
 		case QET::Diagram: return("diagram");
 		case QET::Project: return("project");
+		case QET::FolioGroup: return("folio group");
 		default: return(QString());
 	}
 	return(QString());
@@ -868,6 +1108,8 @@ QIcon GenericPanel::defaultIcon(QET::ItemType type) {
 		return(QET::Icons::Diagram);
 	} else if (type == QET::Project) {
 		return(QIcon(QET::Icons::ProjectFileGP.pixmap(QSize(16, 16))));
+	} else if (type == QET::FolioGroup) {
+		return(QET::Icons::Folder);
 	}
 	return(QIcon());
 }
@@ -921,7 +1163,7 @@ void GenericPanel::markItemAsUnused(QTreeWidgetItem *qtwi) {
 	t.setColorAt(1, QColor("#ffffff"));
 	qtwi -> setBackground(0, QBrush(t));
 	qtwi -> setToolTip(0,
-			   QString(tr("%1 [non utilisé dans le projet]")).arg(
+			   QString(tr("%1 [unused in the project]")).arg(
 				   qtwi -> toolTip(0)));
 }
 

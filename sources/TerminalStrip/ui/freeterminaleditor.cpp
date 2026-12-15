@@ -18,12 +18,32 @@
 #include "freeterminaleditor.h"
 #include "ui_freeterminaleditor.h"
 
-#include "../undocommand/changeelementdatacommand.h"
-#include "../../diagram.h"
-#include "../../elementprovider.h"
+#include <undocommand/changeelementdatacommand.h>
+#include <diagram.h>
+#include <elementprovider.h>
 #include "freeterminalmodel.h"
-#include "../terminalstrip.h"
-#include "../UndoCommand/addterminaltostripcommand.h"
+#include <TerminalStrip/terminalstrip.h>
+#include <TerminalStrip/UndoCommand/addterminaltostripcommand.h>
+
+#include <QSortFilterProxyModel>
+#include "../../utils/qetutils.h"
+
+#include <QHeaderView>
+
+namespace {
+	/// Sorts "X1:2" before "X1:10", as the strips are sorted
+class NaturalSortProxyModel : public QSortFilterProxyModel
+{
+	public:
+		using QSortFilterProxyModel::QSortFilterProxyModel;
+	protected:
+		bool lessThan(const QModelIndex &left, const QModelIndex &right) const override
+		{
+			return QETUtils::naturalLessThan(left.data(Qt::DisplayRole).toString(),
+											 right.data(Qt::DisplayRole).toString());
+		}
+};
+}
 
 /**
  * @brief FreeTerminalEditor::FreeTerminalEditor
@@ -39,20 +59,44 @@ FreeTerminalEditor::FreeTerminalEditor(QETProject *project, QWidget *parent) :
 	ui->m_table_view->setItemDelegate(new FreeTerminalModelDelegate(ui->m_table_view));
 
     m_model = new FreeTerminalModel(m_project, this);
-	ui->m_table_view->setModel(m_model);
-	ui->m_table_view->setCurrentIndex(m_model->index(0,0));
+
+		//The view works on a filtered proxy of the model. The filter is a plain,
+		//case insensitive "contains" on the label, so typing Z1 shows Z1:1, Z1:2...
+		//Not dynamic : an edited label must not vanish from the table while it is typed.
+	m_proxy_model = new NaturalSortProxyModel(this);
+	m_proxy_model->setSourceModel(m_model);
+	m_proxy_model->setFilterKeyColumn(FreeTerminalModel::Label);
+	m_proxy_model->setFilterCaseSensitivity(Qt::CaseInsensitive);
+	m_proxy_model->setDynamicSortFilter(false);
+	ui->m_table_view->setModel(m_proxy_model);
+		//A click on a heading sorts by that column, up or down; the
+		//project's order until then
+	ui->m_table_view->horizontalHeader()->setSortIndicator(-1, Qt::AscendingOrder);
+	ui->m_table_view->setSortingEnabled(true);
+	ui->m_table_view->setCurrentIndex(m_proxy_model->index(0,0));
+
+	connect(ui->m_filter_le, &QLineEdit::textChanged, this, [this](const QString &text)
+	{
+		m_proxy_model->setFilterFixedString(text);
+		selectionChanged();
+	});
+		//Selected rows can be dragged onto a strip of the terminal strip tree
+	ui->m_table_view->setDragEnabled(true);
+	ui->m_table_view->setDragDropMode(QAbstractItemView::DragOnly);
 
     if (m_project) {
         connect(m_project, &QObject::destroyed, this, &FreeTerminalEditor::reload);
     }
 
-		//Disabled the move if the table is currently edited (yellow cell)
-	connect(m_model, &FreeTerminalModel::dataChanged, this, [=] {
-		this->setDisabledMove();
-	});
+		//Disable the move button while cells are edited (yellow), re-evaluate on every change
+	connect(m_model, &FreeTerminalModel::dataChanged, this, &FreeTerminalEditor::selectionChanged);
 
-	connect(ui->m_table_view, &QAbstractItemView::doubleClicked, this, [=](const QModelIndex &index)
+	connect(ui->m_table_view->selectionModel(), &QItemSelectionModel::selectionChanged,
+			this, &FreeTerminalEditor::selectionChanged);
+
+	connect(ui->m_table_view, &QAbstractItemView::doubleClicked, this, [this](const QModelIndex &proxy_index)
 	{
+		const auto index = m_proxy_model->mapToSource(proxy_index);
 		if (m_model->columnTypeForIndex(index) == FreeTerminalModel::XRef)
 		{
 			auto mrtd = m_model->dataAtRow(index.row());
@@ -102,7 +146,7 @@ void FreeTerminalEditor::reload()
 			QString str(strip->installation() + " " + strip->location() + " " + strip->name());
 			ui->m_move_in_cb->addItem(str, strip->uuid());
 		}
-		setDisabledMove(false);
+		selectionChanged();
 	}
 }
 
@@ -115,7 +159,7 @@ void FreeTerminalEditor::apply()
 	const auto modified_data = m_model->modifiedModelRealTerminalData();
 	if (modified_data.size())
 	{
-		m_project->undoStack()->beginMacro(tr("Modifier des propriétés de borniers"));
+		m_project->undoStack()->beginMacro(tr("Modify terminal strip properties"));
 
 		for (const auto &data_ : modified_data)
 		{
@@ -124,6 +168,7 @@ void FreeTerminalEditor::apply()
 				auto current_data = element_->elementData();
 				current_data.setTerminalType(data_.type_);
 				current_data.setTerminalFunction(data_.function_);
+				current_data.setTerminalForm(data_.form_);
 				current_data.setTerminalLED(data_.led_);
 				current_data.m_informations.addValue(QStringLiteral("label"), data_.label_);
 
@@ -172,7 +217,7 @@ void FreeTerminalEditor::on_m_type_cb_activated(int index)
 
 		for (auto model_index : index_list)
 		{
-			auto type_index = m_model->index(model_index.row(), FreeTerminalModel::Type, model_index.parent());
+			auto type_index = m_model->index(m_proxy_model->mapToSource(model_index).row(), FreeTerminalModel::Type);
 			if (type_index.isValid())
 			{
 				ElementData::TerminalType override_type;
@@ -187,6 +232,16 @@ void FreeTerminalEditor::on_m_type_cb_activated(int index)
 						override_type = ElementData::TTDiode; break;
 					case 4:
 						override_type = ElementData::TTGround; break;
+					case 5:
+						override_type = ElementData::TTAntiParallelDiodes; break;
+					case 6:
+						override_type = ElementData::TTResistor; break;
+					case 7:
+						override_type = ElementData::TTVaristor; break;
+					case 8:
+						override_type = ElementData::TTTestSocket; break;
+					case 9:
+						override_type = ElementData::TTDiodeReversed; break;
 					default:
 						override_type = ElementData::TTGeneric; break;
 				}
@@ -197,6 +252,24 @@ void FreeTerminalEditor::on_m_type_cb_activated(int index)
 }
 
 
+void FreeTerminalEditor::on_m_form_cb_activated(int index)
+{
+	if (m_model)
+	{
+		const auto index_list = ui->m_table_view->selectionModel()->selectedIndexes();
+
+		for (auto model_index : index_list)
+		{
+			auto form_index = m_model->index(m_proxy_model->mapToSource(model_index).row(), FreeTerminalModel::Form);
+			if (form_index.isValid())
+			{
+					//The combo lists the forms in the order of the enum
+				m_model->setData(form_index, static_cast<ElementData::TerminalForm>(index));
+			}
+		}
+	}
+}
+
 void FreeTerminalEditor::on_m_function_cb_activated(int index)
 {
 	if (m_model)
@@ -205,7 +278,7 @@ void FreeTerminalEditor::on_m_function_cb_activated(int index)
 
 		for (auto model_index : index_list)
 		{
-			auto function_index = m_model->index(model_index.row(), FreeTerminalModel::Function, model_index.parent());
+			auto function_index = m_model->index(m_proxy_model->mapToSource(model_index).row(), FreeTerminalModel::Function);
 			if (function_index.isValid())
 			{
 				ElementData::TerminalFunction override_function;
@@ -234,7 +307,7 @@ void FreeTerminalEditor::on_m_led_cb_activated(int index)
 
 		for (auto model_index : index_list)
 		{
-			auto led_index = m_model->index(model_index.row(), FreeTerminalModel::Led, model_index.parent());
+			auto led_index = m_model->index(m_proxy_model->mapToSource(model_index).row(), FreeTerminalModel::Led);
 
 			if (led_index.isValid()) {
 				m_model->setData(led_index,
@@ -248,7 +321,10 @@ void FreeTerminalEditor::on_m_led_cb_activated(int index)
 void FreeTerminalEditor::on_m_move_pb_clicked()
 {
 		//Get the selected real terminal
-	const auto index_list = ui->m_table_view->selectionModel()->selectedIndexes();
+	QModelIndexList index_list;
+	for (const auto &proxy_index : ui->m_table_view->selectionModel()->selectedIndexes()) {
+		index_list.append(m_proxy_model->mapToSource(proxy_index));
+	}
 	const auto real_t_vector = m_model->realTerminalForIndex(index_list);
 	if (real_t_vector.isEmpty()) {
 		return;
@@ -271,6 +347,33 @@ void FreeTerminalEditor::on_m_move_pb_clicked()
 	m_project->undoStack()->push(new AddTerminalToStripCommand(real_t_vector, terminal_strip));
 
 	reload();
+}
+
+/**
+ * @brief FreeTerminalEditor::hasPendingEdits
+ * @return true if cells were edited and not yet applied
+ */
+bool FreeTerminalEditor::hasPendingEdits() const {
+	return !m_model->modifiedModelRealTerminalData().isEmpty();
+}
+
+void FreeTerminalEditor::selectionChanged()
+{
+	const bool has_selection = !ui->m_table_view->selectionModel()->selectedIndexes().isEmpty();
+	const bool has_pending   = !m_model->modifiedModelRealTerminalData().isEmpty();
+	const bool has_strip     = ui->m_move_in_cb->count() > 0;
+	setDisabledMove(!has_strip || !has_selection || has_pending);
+
+		//Say why the button is disabled, the most basic reason first
+	if (!has_strip) {
+		ui->m_move_pb->setToolTip(tr("The project has no terminal strip: create one with the + button"));
+	} else if (has_pending) {
+		ui->m_move_pb->setToolTip(tr("Apply or cancel the current changes before moving"));
+	} else if (!has_selection) {
+		ui->m_move_pb->setToolTip(tr("Select the terminals to move in the table"));
+	} else {
+		ui->m_move_pb->setToolTip(tr("Move the selected terminals to the chosen terminal block"));
+	}
 }
 
 void FreeTerminalEditor::setDisabledMove(bool b)

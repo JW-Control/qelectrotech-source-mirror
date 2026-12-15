@@ -17,9 +17,10 @@
 */
 #include "summaryquerywidget.h"
 
-#include "../../qetapp.h"
-#include "../../qetinformation.h"
+#include <qetapp.h>
+#include <qetinformation.h>
 #include "ui_summaryquerywidget.h"
+#include <qetgraphicsitem/ViewItem/projectdbmodel.h>
 
 #include <QListWidgetItem>
 
@@ -63,7 +64,6 @@ QString SummaryQueryWidget::queryStr() const
 	QStringList keys = selectedKeys();
 
 	QString select ="SELECT ";
-	QString order_by = " ORDER BY ";
 
 	QString column;
 	bool first = true;
@@ -72,13 +72,28 @@ QString SummaryQueryWidget::queryStr() const
 			first = false;
 		} else {
 			column += ", ";
-			order_by +=", ";
 		}
 		column += key;
-		order_by += key;
 	}
 
 	QString from = " FROM project_summary_view";
+
+		//Always ordered by the folio's own position, never by the columns
+		//the user happened to choose to display. This is a table of
+		//contents: it lists the folios of the project and its order is the
+		//project's order. Ordering by the displayed columns instead meant
+		//that choosing, say, Title as the first column silently sorted the
+		//summary alphabetically (bugtracker #238).
+		//
+		//project_summary_view exposes the position as "pos", from
+		//diagram.pos, which is an INTEGER -- so this sorts numerically and
+		//folio 10 does not land between folio 1 and folio 2. One row per
+		//folio means pos fully determines the order and no secondary key is
+		//needed.
+		//
+		//A user who wants a different order can still write the query by
+		//hand; that path returns above, untouched.
+	QString order_by = " ORDER BY pos";
 
 	QString q(select + column + from + order_by);
 	return q;
@@ -95,6 +110,7 @@ void SummaryQueryWidget::setQuery(const QString &query)
 	if (query.startsWith("SELECT"))
 	{
 		reset();
+		ui->m_edit_sql_query_cb->setChecked(false);
 		ui->m_user_query_le->setText(query);
 
 		QString select = query;
@@ -115,6 +131,17 @@ void SummaryQueryWidget::setQuery(const QString &query)
 				}
 			}
 		}
+
+			//If the query this widget would build from the columns just
+			//parsed above does not match the query as loaded byte-for-byte,
+			//the user wrote it by hand (a join, a subquery, a different
+			//view) and accepting the dialog unmodified must not silently
+			//replace it with a generated one (bugtracker #885).
+		const bool custom_query = query != queryStr();
+		m_custom_query = custom_query ? query : QString();
+		ui->m_edit_sql_query_cb->setChecked(custom_query);
+		ui->m_user_query_le->setEnabled(custom_query);
+		ui->m_info_widget->setDisabled(custom_query);
 	}
 }
 
@@ -132,8 +159,24 @@ void SummaryQueryWidget::setUpItems()
 		item->setData(Qt::UserRole, key);
 		m_items_list << item;
 	}
+		//Columns of project_summary_view that are not stored folio
+		//information: the folio's group, else its plant and location
+	for (const QString &key : {QETInformation::DIA_FOLIO_GROUP,
+							   QETInformation::DIA_FOLIO_SUBGROUP})
+	{
+		auto item = new QListWidgetItem(QETInformation::translatedInfoKey(key), ui->m_available_list);
+		item->setData(Qt::UserRole, key);
+		m_items_list << item;
+	}
 	auto item = new QListWidgetItem(tr("Position"), ui->m_available_list);
 	item->setData(Qt::UserRole, "pos");
+	m_items_list << item;
+		//One column per revision of the project, X where it changed the
+		//folio (#2069): a revision added is a column added
+	item = new QListWidgetItem(tr("Revisions"), ui->m_available_list);
+	item->setData(Qt::UserRole, ProjectDBModel::revisionMarksKey());
+	item->setToolTip(tr("One column per revision, headed by its index, "
+						"with an X on every sheet that revision changed"));
 	m_items_list << item;
 }
 

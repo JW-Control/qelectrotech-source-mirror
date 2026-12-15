@@ -1,4 +1,4 @@
-﻿/*
+/*
 	Copyright 2006-2026 The QElectroTech Team
 	This file is part of QElectroTech.
 
@@ -23,7 +23,7 @@
 #include <QColor>
 
 #include "terminalstripdata.h"
-#include "../properties/elementdata.h"
+#include <properties/elementdata.h>
 
 class Element;
 class RealTerminal;
@@ -45,6 +45,8 @@ class TerminalStrip : public QObject
 {
 	friend class TerminalStripModel;
 	friend class RealTerminalData;
+	friend class EditBridgeMembersCommand;
+	friend class CreateStripBridgeCommand;
 
 	Q_OBJECT
 
@@ -53,6 +55,9 @@ class TerminalStrip : public QObject
 		void orderChanged(); //Emitted when the order of the physical terminal is changed
 		void bridgeChanged();
 		void bridgeColorChanged(QSharedPointer<TerminalStripBridge> bridge);
+			//Emitted when the data of the strip (name...) or of one of its
+			//terminals (width, color, type...) is changed : what is drawn changes
+		void dataChanged();
 	public:
 
 		TerminalStrip(QETProject *project);
@@ -72,11 +77,21 @@ class TerminalStrip : public QObject
 		QString comment() const {return m_data.m_comment;}
 		void setDescription(const QString &description);
 		QString description() const {return m_data.m_description;}
+		void setKind(TerminalStripData::Kind kind);
+		TerminalStripData::Kind kind() const {return m_data.m_kind;}
+			///Device type of a connector (the name of a type of the project), empty = none
+		void setDeviceType(const QString &name);
+		QString deviceType() const {return m_data.m_device_type;}
+		bool isConnector() const {return m_data.m_kind != TerminalStripData::Kind::Terminals;}
+			///Manufacturer of the terminals proposed by the editor, empty = all
+		QString manufacturer() const {return m_data.m_manufacturer;}
 		QUuid uuid() const {return m_data.m_uuid;}
 		QETProject *project() const;
 
 		TerminalStripData data() const;
+		bool cableAbove(const QString &key) const { return m_data.cableAbove(key); }
 		void setData(const TerminalStripData &data);
+		void terminalDataChanged();
 
 		bool addTerminal (QSharedPointer<RealTerminal> real_t);
 		void addTerminals (QVector<QSharedPointer<RealTerminal>> real_t_vector);
@@ -89,6 +104,8 @@ class TerminalStrip : public QObject
 		void addTerminals (QVector<QSharedPointer<PhysicalTerminal>> phy_t_vector);
 		bool removeTerminal (QSharedPointer<PhysicalTerminal> phy_t);
 		void removeTerminals (QVector<QSharedPointer<PhysicalTerminal>> phy_t_vector);
+		QVector<QSharedPointer<PhysicalTerminal>> insertSpareTerminals(int pos, const QVector<QSharedPointer<RealTerminal>> &spare_terminals);
+		void insertTerminals(int pos, const QVector<QSharedPointer<PhysicalTerminal>> &phy_t_vector);
 
 		int pos(const QSharedPointer<PhysicalTerminal> &terminal) const;
 		int physicalTerminalCount() const;
@@ -106,10 +123,71 @@ class TerminalStrip : public QObject
 		bool isBridgeable(const QVector<QSharedPointer<RealTerminal>> &real_terminals) const;
 		bool isBridgeable(QSharedPointer<TerminalStripBridge> bridge, const QVector<QSharedPointer<RealTerminal>> &real_terminals) const;
 		bool setBridge(const QVector<QSharedPointer<RealTerminal>> &real_terminals);
+			///Take @p bridge out of this strip and put it back: what the
+			///deletion of a terminal needs when the bridge it leaves has
+			///too few terminals left to be a bridge any more
+		void removeBridge(const QSharedPointer<TerminalStripBridge> &bridge);
+		void restoreBridge(const QSharedPointer<TerminalStripBridge> &bridge);
+		QSet<int> reservedBridgeTracks(int first, int last) const;
+		QList<int> availableBridgeTracks(const QVector<QSharedPointer<RealTerminal>> &members,
+				const QSharedPointer<TerminalStripBridge> &ignore = {}) const;
+		bool canSetBridgeMembers(const QSharedPointer<TerminalStripBridge> &bar,
+								 const QVector<QSharedPointer<RealTerminal>> &members) const;
 		bool setBridge(const QSharedPointer<TerminalStripBridge> &bridge, const QVector<QSharedPointer<RealTerminal>> &real_terminals);
 		void unBridge(const QVector<QSharedPointer<RealTerminal>> &real_terminals);
 		bool canUnBridge(const QVector <QSharedPointer<RealTerminal>> &real_terminals) const;
+
+			/**
+				A bridge the drawing brought here: the bridges drawn on the
+				plan become bridges of this strip when its terminals are
+				sorted, and what the drawing says, those bridges say. They
+				are read-only here -- only the bridges he set by hand are
+				his to change.
+			*/
+		struct DrawingBridge
+		{
+				///The drawn bridge it comes from
+			QUuid source;
+			QVector<QSharedPointer<RealTerminal>> real_terminals;
+			QColor color;
+				///Which of the four grooves its bar sits in
+			int track = 1;
+		};
+		QList<DrawingBridge> automaticBridges() const;
+		void setAutomaticBridges(const QList<DrawingBridge> &bridges);
+			/// Every bridge of this strip -- the ones set here by hand
+			/// and the ones the drawing brought in
+		QVector<QSharedPointer<TerminalStripBridge>> bridges() const {return m_bridge;}
+			/// Replace every bridge of this strip with @p bridges
+		void setBridges(const QVector<QSharedPointer<TerminalStripBridge>> &bridges);
+
+			/**
+				Every bridge this terminal sits in: a terminal may lie
+				under several bars at once -- they run side by side in the
+				grooves of the rail -- and asking for "the" bridge of a
+				terminal only ever gave back one of them, so the others
+				were never drawn at all.
+			*/
+		QVector<QSharedPointer<TerminalStripBridge>> bridgesOf(
+				const QSharedPointer<RealTerminal> &real_terminal) const;
+
+	private:
+		QSharedPointer<TerminalStripBridge> createIndependentBridge(
+				const QVector<QSharedPointer<RealTerminal>> &members, int track, const QColor &color);
+		void restoreIndependentBridge(const QSharedPointer<TerminalStripBridge> &bar);
+		void removeIndependentBridge(const QSharedPointer<TerminalStripBridge> &bar);
+		void setBridgeMembers(const QSharedPointer<TerminalStripBridge> &bar,
+							  const QVector<QSharedPointer<RealTerminal>> &members);
+			///The first groove (1 to 4) no bar of a bridge lying across
+			///the same terminals already sits in
+		int freeTrackFor(const QVector<QSharedPointer<RealTerminal>> &real_terminals) const;
+
+	public:
 		QSharedPointer<TerminalStripBridge> isBridged(const QSharedPointer<RealTerminal> real_terminal) const;
+			///True when at least one bridge joins terminals of this strip :
+			///the bridge cells of the terminal strip editor are the only thing
+			///drawn from them (see TerminalStripModel::bridgePixmapFor)
+		bool hasBridges() const { return !m_bridge.isEmpty(); }
 		QSharedPointer<TerminalStripBridge> bridgeFor (const QVector<QSharedPointer<RealTerminal>> &terminal_vector) const;
 
 		QSharedPointer<RealTerminal> previousTerminalInLevel(const QSharedPointer<RealTerminal> &real_terminal) const;

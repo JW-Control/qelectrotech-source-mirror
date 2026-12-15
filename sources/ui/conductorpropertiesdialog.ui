@@ -11,16 +11,26 @@
    </rect>
   </property>
   <property name="windowTitle">
-   <string>Éditer les propriétés d'un conducteur</string>
+   <string>Edit conductor properties</string>
   </property>
   <layout class="QVBoxLayout" name="main_layout">
    <item>
     <widget class="QCheckBox" name="m_apply_all_cb">
      <property name="text">
-      <string>Appliquer les propriétés à l'ensemble des conducteurs de ce potentiel</string>
+      <string>Apply properties to all conductors of this potential</string>
      </property>
      <property name="checked">
       <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item>
+    <widget class="QCheckBox" name="m_block_overwrite_cb">
+     <property name="toolTip">
+      <string>An edit made on the whole potential leaves this conductor alone. The other conductors of the potential are edited as usual, and no other conductor is blocked.</string>
+     </property>
+     <property name="text">
+      <string>Block global overwrite</string>
      </property>
     </widget>
    </item>

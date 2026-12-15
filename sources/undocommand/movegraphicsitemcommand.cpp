@@ -15,16 +15,17 @@
 	You should have received a copy of the GNU General Public License
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
+#include "../qet.h"
 #include <QGraphicsItemGroup>
 #include <QPropertyAnimation>
 
 #include "movegraphicsitemcommand.h"
 
-#include "../qetgraphicsitem/conductor.h"
-#include "../qetgraphicsitem/elementtextitemgroup.h"
-#include "../qetgraphicsitem/conductortextitem.h"
+#include <qetgraphicsitem/conductor.h>
+#include <qetgraphicsitem/elementtextitemgroup.h>
+#include <qetgraphicsitem/conductortextitem.h>
 
-#include "../diagram.h"
+#include <diagram.h>
 
 /**
  * @brief MoveGraphicsItemCommand::MoveGraphicsItemCommand
@@ -49,9 +50,10 @@ MoveGraphicsItemCommand::MoveGraphicsItemCommand(Diagram *diagram,
 														   | DiagramContent::Images
 														   | DiagramContent::Shapes
 														   | DiagramContent::ElementTextFields
-														   | DiagramContent::TerminalStrip);
+														   | DiagramContent::TerminalStrip
+														   | DiagramContent::Dimensions);
 
-	setText(QString(QObject::tr("déplacer %1",
+	setText(QString(QObject::tr("move %1",
 								"undo caption - %1 is a sentence listing the moved content").arg(moved_content_sentence)));
 }
 
@@ -109,7 +111,8 @@ void MoveGraphicsItemCommand::move(const QPointF &movement)
 									  | DiagramContent::TextGroup
 									  | DiagramContent::ElementTextFields
 									  | DiagramContent::Tables
-									  | DiagramContent::TerminalStrip))
+									  | DiagramContent::TerminalStrip
+									  | DiagramContent::Dimensions))
 	{
 			//If item have a parent and the parent is in m_content,
 			//we don't apply movement because this item will be moved by his parent
@@ -119,11 +122,14 @@ void MoveGraphicsItemCommand::move(const QPointF &movement)
 			}
 		}
 
+			//The movement is on the folio: in the coordinates of a turned
+			//parent (the text of a turned symbol) it goes another way
+		const QPointF step = QET::sceneStepInParent(qgi, movement);
 		if (const auto graphics_object = qgi->toGraphicsObject()) {
 			setupAnimation(graphics_object,
 						   "pos",
 						   graphics_object->pos(),
-						   graphics_object->pos() + movement);
+						   graphics_object->pos() + step);
 		}
 		else if (qgi->type() == QGraphicsItemGroup::Type)
 		{
@@ -132,12 +138,12 @@ void MoveGraphicsItemCommand::move(const QPointF &movement)
 				setupAnimation(etig,
 							   "pos",
 							   etig->pos(),
-							   etig->pos() + movement);
+							   etig->pos() + step);
 			}
 		}
 		else
 		{
-			qgi->setPos(qgi->pos() + movement);
+			qgi->setPos(qgi->pos() + step);
 		}
 	}
 }

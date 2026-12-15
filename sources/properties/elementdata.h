@@ -19,8 +19,8 @@
 #define ELEMENTDATA_H
 
 #include "propertiesinterface.h"
-#include "../diagramcontext.h"
-#include "../NameList/nameslist.h"
+#include <diagramcontext.h>
+#include <NameList/nameslist.h>
 
 #include <QStringList>
 #include <QVector>
@@ -46,7 +46,8 @@ class ElementData : public PropertiesInterface
 			Slave          = 16,
 			Terminal       = 32,
 			Thumbnail      = 64,
-			ConductorDefinition = 128};
+			ConductorDefinition = 128,
+			Junction       = 256};
 		Q_ENUM(Type)
 		Q_DECLARE_FLAGS(Types, Type)
 
@@ -98,6 +99,19 @@ class ElementData : public PropertiesInterface
 			QString crossRef;         ///< Auto-filled: slave reference
 			int terminalCount = 1;    ///< Number of terminals for this IO (1-4)
 			QStringList terminals;    ///< Terminal values T1, T2, ... (size = terminalCount)
+
+			/**
+			 * @brief Return terminal labels, generating defaults (T1, T2...) if empty
+			 */
+			QStringList effectiveTerminals() const {
+				if (!terminals.isEmpty())
+					return terminals;
+				int count = qMax(terminalCount, 1);
+				QStringList defaults;
+				for (int i = 0; i < count && i < 4; ++i)
+					defaults << QStringLiteral("T%1").arg(i + 1);
+				return defaults;
+			}
 
 			bool operator==(const PlcIO &other) const {
 				return type == other.type
@@ -152,6 +166,38 @@ class ElementData : public PropertiesInterface
 			}
 		};
 
+		/**
+		 * @brief The XRefDisplay struct
+		 * How the cross reference of one master is shown, when it differs
+		 * from the project's setting for that kind of master. Nothing is
+		 * saved while enabled is false.
+		 */
+		struct XRefDisplay {
+			enum Position { UnderLabel, BelowSymbol, Footer, Manual };
+
+			bool enabled = false;
+			bool contacts = false;      ///< contact symbols instead of a cross
+			Position position = UnderLabel;
+			qreal width = 0.5;          ///< line thickness, in drawing units
+			qreal gap = 10;             ///< below the symbol, in drawing units
+			QPointF manual;             ///< top left corner, from the symbol's origin, so it follows the symbol
+			bool showUnlinked = false;  ///< also the contacts nothing is linked to
+
+			bool operator==(const XRefDisplay &other) const {
+				return enabled == other.enabled
+					&& (!enabled
+						|| (contacts == other.contacts
+							&& position == other.position
+							&& qFuzzyCompare(width, other.width)
+							&& qFuzzyCompare(gap, other.gap)
+							&& manual == other.manual
+							&& showUnlinked == other.showUnlinked));
+			}
+			bool operator!=(const XRefDisplay &other) const {
+				return !(*this == other);
+			}
+		};
+
 		static QString plcIOTypeToString(PlcIOType type);
 		static PlcIOType plcIOTypeFromString(const QString &string);
 		static QString translatedPlcIOType(PlcIOType type);
@@ -162,7 +208,12 @@ class ElementData : public PropertiesInterface
 			TTFuse,
 			TTSectional,
 			TTDiode,
-			TTGround
+			TTGround,
+			TTAntiParallelDiodes,
+			TTResistor,
+			TTVaristor,
+			TTTestSocket,
+			TTDiodeReversed
 		};
 		Q_ENUM(TerminalType)
 
@@ -172,6 +223,25 @@ class ElementData : public PropertiesInterface
 			TFNeutral,
 		};
 		Q_ENUM(TerminalFunction)
+
+			///What a terminal is built as: a through terminal, a
+			///multi-level one... A second choice beside the function type,
+			///kept apart so that symbols written before this list existed
+			///load and look as they did (TFormNone).
+		enum TerminalForm {
+			TFormNone,           ///< not specified
+			TFormFeedThrough2,   ///< 2-conductor feed-through terminal
+			TFormFeedThrough3,
+			TFormFeedThrough4,
+			TFormMultiLevel,     ///< multi-level terminal
+			TFormSectionable,
+			TFormFuse,
+			TFormBlock,          ///< terminal block: too variable for a
+			                     ///< drawing of its own
+			TFormSensorActuator,
+			TFormPluggable
+		};
+		Q_ENUM(TerminalForm)
 
 		/**
 		 * @brief The SlaveContactGroup struct
@@ -206,14 +276,22 @@ class ElementData : public PropertiesInterface
 		QDomElement toXml(QDomDocument &xml_element) const override;
 		bool fromXml(const QDomElement &xml_element) override;
 		QDomElement kindInfoToXml(QDomDocument &document);
+		QDomElement customInfoToXml(QDomDocument &document) const;
+		DiagramContext withCustomInfo(DiagramContext informations) const;
 	QDomElement plcMasterDataToXml(QDomDocument &document) const;
 	void plcMasterDataFromXml(const QDomElement &xml_plc);
+		QDomElement xrefDisplayToXml(QDomDocument &document) const;
+		void xrefDisplayFromXml(const QDomElement &xml_display);
 
 		void setTerminalType(ElementData::TerminalType t_type);
 		ElementData::TerminalType terminalType() const;
 
 		void setTerminalFunction(ElementData::TerminalFunction t_function);
 		ElementData::TerminalFunction terminalFunction() const;
+
+		void setTerminalForm(ElementData::TerminalForm t_form);
+		ElementData::TerminalForm terminalForm() const;
+		bool terminalFormIsOverrided() const;
 
 		void setTerminalLED(bool led);
 		bool terminalLed() const;
@@ -225,6 +303,16 @@ class ElementData : public PropertiesInterface
 		QString typeToString() const;
 		static QString typeToString(ElementData::Type type);
 		static ElementData::Type typeFromString(const QString &string);
+		/**
+		 * @brief takesSchemeNumber
+		 * Whether an element of this kind is given a number by an element
+		 * numbering scheme.
+		 * A slave or a report takes its name from the element it is linked
+		 * to, and a conductor definition labels a wire rather than naming
+		 * an item of the drawing: none of them is numbered.
+		 * @return true when the element numbering schemes apply to this kind
+		 */
+		static bool takesSchemeNumber(ElementData::Type type);
 
 		QString masterTypeToString() const;
 		static QString masterTypeToString(ElementData::MasterType type);
@@ -239,6 +327,10 @@ class ElementData : public PropertiesInterface
 		static QString terminalTypeToString(ElementData::TerminalType type);
 		static ElementData::TerminalType terminalTypeFromString(const QString &string);
 		static QString translatedTerminalType(ElementData::TerminalType type);
+
+		static QString terminalFormToString(ElementData::TerminalForm form);
+		static ElementData::TerminalForm terminalFormFromString(const QString &string);
+		static QString translatedTerminalForm(ElementData::TerminalForm form);
 
 		static QString terminalFunctionToString(ElementData::TerminalFunction function);
 		static ElementData::TerminalFunction terminalFunctionFromString(const QString &string);
@@ -261,21 +353,35 @@ class ElementData : public PropertiesInterface
 		bool m_slave_contact_groups_enabled{false};  ///< Whether slave contact groups table is active
 		QVector<SlaveContactGroup> m_slave_contact_groups;  ///< Contact groups defined by master
 		PlcMasterData m_plc_master_data;              ///< PLC master IO table and display settings
+		XRefDisplay m_xref_display;                   ///< This master's own cross reference display
 
 		ElementData::SlaveType  m_slave_type  = ElementData::SSimple;
 		ElementData::SlaveState m_slave_state = ElementData::NO;
 
 		ElementData::TerminalType     m_terminal_type     = ElementData::TTGeneric;
+		ElementData::TerminalForm     m_terminal_form     = ElementData::TFormNone;
+			/// Kind informations this class does not know (a corner, a
+			/// drawing aid, the row of a terminal...): read and written
+			/// back as they were, so saving in the editor keeps them
+		QList<QPair<QString, QString>> m_other_kind_informations;
 		ElementData::TerminalFunction m_terminal_function = ElementData::TFGeneric;
 
 		int m_contact_count{1};
 		DiagramContext m_informations;
+			/// Custom properties this symbol defines (discussion #561):
+			/// every placed copy shows them, filled in or not
+		QStringList m_custom_info_keys;
 		NamesList m_names_list;
 		QString m_drawing_information;
+			/// Optional default drawing layer assigned when this symbol is placed
+		QString m_default_layer;
 
 	private:
 		ElementData::TerminalType m_override_terminal_type = ElementData::TTGeneric;
 		bool m_terminal_type_is_override = false;
+
+		ElementData::TerminalForm m_override_terminal_form = ElementData::TFormNone;
+		bool m_terminal_form_is_override = false;
 
 		ElementData::TerminalFunction m_override_terminal_function = ElementData::TFGeneric;
 		bool m_terminal_function_is_override = false;

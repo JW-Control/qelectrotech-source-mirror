@@ -4,7 +4,7 @@ setlocal EnableExtensions
 set "REPO=%~dp0"
 if "%REPO:~-1%"=="\" set "REPO=%REPO:~0,-1%"
 set "CMAKE=C:\msys64\ucrt64\bin\cmake.exe"
-set "BUILD_DIR=%REPO%\build\jw-qet-dev"
+set "BUILD_DIR=%REPO%\build\jw-qet-dev-qt6"
 
 if /I "%~1"=="on" goto enable
 if /I "%~1"=="off" goto disable

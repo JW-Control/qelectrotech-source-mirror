@@ -19,13 +19,20 @@
 
 #include "NameList/nameslist.h"
 #include "createdxf.h"
+#include "diagram.h"
 #include "qet.h"
 #include "qetapp.h"
 // uncomment the line below to get more debug information
 //#define TITLEBLOCK_TEMPLATE_DEBUG
 
 #include <QRegularExpression>
+#include <QTextBlockFormat>
+#include <QTextCharFormat>
+#include <QTextCursor>
+#include <QTextDocument>
+#include <QTextOption>
 #include <QRegularExpressionMatch>
+#include <algorithm>
 /**
 	@brief TitleBlockTemplate::TitleBlockTemplate
 	Constructor
@@ -227,6 +234,7 @@ TitleBlockTemplate *TitleBlockTemplate::clone() const
 	copy -> type_logos_    = type_logos_;
 	copy -> rows_heights_  = rows_heights_;
 	copy -> columns_width_ = columns_width_;
+	copy -> m_align_       = m_align_;
 
 	// copy cells basically
 	copy -> cells_ = cells_;
@@ -375,6 +383,7 @@ bool TitleBlockTemplate::loadGrid(const QDomElement &xml_element) {
 
 	parseRows(grid_element.attribute("rows"));
 	parseColumns(grid_element.attribute("cols"));
+	parseAlign(grid_element.attribute("align"));
 	initCells();
 	loadCells(grid_element);
 	applyRowColNums();
@@ -428,7 +437,9 @@ void TitleBlockTemplate::parseColumns(const QString &cols_string) {
 	rel_col_size_format.setPattern("^([rt])([0-9]+)%$");
 	rel_col_size_format.setPatternOptions(QRegularExpression::CaseInsensitiveOption);
 	bool conv_ok;
+#ifdef TITLEBLOCK_TEMPLATE_DEBUG
 	qDebug() <<"is QRegularExpression ok?";
+#endif
 
 	QStringList cols_descriptions =
 			cols_string.split(QChar(';'), Qt::SkipEmptyParts);
@@ -460,6 +471,34 @@ void TitleBlockTemplate::parseColumns(const QString &cols_string) {
 			 << QString("%1 [%2]").arg(icd.value).arg(
 					QET::titleBlockColumnLengthToString(icd.type));
 	}
+#endif
+}
+/**
+	@brief TitleBlockTemplate::parseAlign
+	Parse the align
+	@param rows_string :
+	A string describing the alignment of the titleblock
+*/
+void TitleBlockTemplate::parseAlign(const QString &align) {
+	QStringList list = align.split('|',Qt::SkipEmptyParts);
+	m_align_ = Qt::Alignment();
+	for (const QString &item : list) {
+		QString val = item.trimmed().toLower();
+		if(val == "top"){
+			m_align_ |= Qt::AlignTop;
+		} else if (val == "bottom"){
+			m_align_ |= Qt::AlignBottom;
+		} else if (val == "left"){
+			m_align_ |= Qt::AlignLeft;
+		} else if (val == "hcenter"){
+			m_align_ |= Qt::AlignHCenter;
+		} else if (val == "right"){
+			m_align_ |= Qt::AlignRight;
+		}
+	}
+	if (!m_align_) m_align_ = Qt::AlignTop;
+#ifdef TITLEBLOCK_TEMPLATE_DEBUG
+	qDebug() << Q_FUNC_INFO << "align:" << m_align_;
 #endif
 }
 
@@ -583,6 +622,16 @@ void TitleBlockTemplate::saveGrid(QDomElement &xml_element) const
 		cols_attr += col_width.toShortString();
 	grid_element.setAttribute("rows", rows_attr);
 	grid_element.setAttribute("cols", cols_attr);
+
+	if (m_align_!=Qt::AlignTop){	
+		QStringList align_l;
+		if (m_align_.testFlag(Qt::AlignTop)) align_l.append("top");
+		if (m_align_.testFlag(Qt::AlignBottom)) align_l.append("bottom");
+		if (m_align_.testFlag(Qt::AlignLeft)) align_l.append("left");
+		if (m_align_.testFlag(Qt::AlignHCenter)) align_l.append("hcenter");
+		if (m_align_.testFlag(Qt::AlignRight)) align_l.append("right");
+		grid_element.setAttribute("align", align_l.join('|'));
+	}
 
 	saveCells(grid_element);
 
@@ -1075,7 +1124,8 @@ int TitleBlockTemplate::maximumWidth()
 	@param total_width : The total width initially planned for the rendering
 	@return the total effective width of this template
 */
-int TitleBlockTemplate::width(int total_width) {
+int TitleBlockTemplate::width(int total_width) const
+{
 	int width = 0;
 	foreach (int col_width, columnsWidth(total_width)) {
 		width += col_width;
@@ -1094,6 +1144,24 @@ int TitleBlockTemplate::height() const
 		height += row_height;
 	}
 	return(height);
+}
+
+/**
+	@brief TitleBlockTemplate::align
+	@return the align of this template
+*/
+Qt::Alignment TitleBlockTemplate::align() const
+{
+	return(m_align_);
+}
+
+/**
+	Set the new alignment
+	@param width new alignment
+*/
+void TitleBlockTemplate::setAlignment(Qt::Alignment align) {
+	if (m_align_ == align) return;
+	m_align_ = align;
 }
 
 /**
@@ -1587,8 +1655,10 @@ void TitleBlockTemplate::render(QPainter &painter,
 	int titleblock_height = height();
 
 	painter.save();
-		//Setup the QPainter
-	QPen pen(Qt::black);
+		//Setup the QPainter - use a color that contrasts with the background
+	QColor ink = Diagram::background_color.lightness() < 128
+		    ? QColor(Qt::white) : QColor(Qt::black);
+	QPen pen(ink);
 	painter.setPen(pen);
 
 	// draw the titleblock border
@@ -1640,12 +1710,16 @@ void TitleBlockTemplate::render(QPainter &painter,
 	Width of the titleblock to render
 	@param file_path :
 	@param color :
+	@param dxf_transform :
+	Applied to every DXF point after the title block is laid out, as the
+	QPainter is rotated for a title block at the right of the folio
 */
 void TitleBlockTemplate::renderDxf(QRectF &title_block_rect,
 				   const DiagramContext &diagram_context,
 				   int titleblock_width,
 				   QString &file_path,
-				   int color) const
+				   int color,
+				   const QTransform &dxf_transform) const
 {
 	QList<int> widths = columnsWidth(titleblock_width);
 
@@ -1657,12 +1731,13 @@ void TitleBlockTemplate::renderDxf(QRectF &title_block_rect,
 			*Createdxf::yScale;
 	double recWidth  = title_block_rect.width()  * Createdxf::xScale;
 	double recHeight = title_block_rect.height() * Createdxf::yScale;
-	Createdxf::drawRectangle(file_path,
-				 xCoord,
-				 yCoord,
-				 recWidth,
-				 recHeight,
-				 color);
+	Createdxf::drawPolyline(file_path,
+				dxf_transform.map(QPolygonF(QRectF(xCoord,
+								  yCoord,
+								  recWidth,
+								  recHeight))),
+				color,
+				true);
 
 	// run through each individual cell
 	for (int j = 0 ; j < rows_heights_.count() ; ++ j) {
@@ -1696,7 +1771,10 @@ void TitleBlockTemplate::renderDxf(QRectF &title_block_rect,
 			y = yCoord + recHeight - h - y*Createdxf::yScale;
 			w *= Createdxf::xScale;
 
-			Createdxf::drawRectangle(file_path, x, y, w, h, color);
+			Createdxf::drawPolyline(file_path,
+						dxf_transform.map(QPolygonF(QRectF(x, y, w, h))),
+						color,
+						true);
 			if (cells_[i][j] -> type() == TitleBlockCell::TextCell)
 			{
 				QString final_text =
@@ -1709,7 +1787,8 @@ void TitleBlockTemplate::renderDxf(QRectF &title_block_rect,
 						  y,
 						  w,
 						  h,
-						  color);
+						  color,
+						  dxf_transform);
 			}
 		}
 	}
@@ -1735,7 +1814,9 @@ void TitleBlockTemplate::renderCell(QPainter &painter,
 {
 	// draw the border rect of the current cell
 	QPen pen(QBrush(), 1, Qt::SolidLine, Qt::SquareCap, Qt::MiterJoin);
-	pen.setColor(Qt::black);
+	QColor ink = Diagram::background_color.lightness() < 128
+		    ? QColor(Qt::white) : QColor(Qt::black);
+	pen.setColor(ink);
 	painter.setPen(pen);
 	painter.drawRect(cell_rect);
 
@@ -1759,8 +1840,12 @@ void TitleBlockTemplate::renderCell(QPainter &painter,
 			}
 		}
 	} else if (cell.type() == TitleBlockCell::TextCell) {
-		QString final_text = finalTextForCell(cell, diagram_context);
-		renderTextCell(painter, final_text, cell, cell_rect);
+		if (cell.hasTextStyle()) {
+			renderStyledTextCell(painter, cell, diagram_context, cell_rect);
+		} else {
+			QString final_text = finalTextForCell(cell, diagram_context);
+			renderTextCell(painter, final_text, cell, cell_rect);
+		}
 	}
 	painter.restore();
 
@@ -1791,7 +1876,7 @@ QString TitleBlockTemplate::finalTextForCell(
 
 	if (cell.display_label && !cell.label.isEmpty()) {
 		cell_label = interpreteVariables(cell_label, diagram_context);
-		cell_text = QString(tr(" %1 : %2", "titleblock content - please let the blank space at the beginning")).arg(cell_label).arg(cell_text);
+		cell_text = QString(tr(" %1: %2", "titleblock content - please let the blank space at the beginning")).arg(cell_label).arg(cell_text);
 	} else {
 		cell_text = QString(tr(" %1")).arg(cell_text);
 	}
@@ -1811,14 +1896,46 @@ QString TitleBlockTemplate::interpreteVariables(
 		const QString &string,
 		const DiagramContext &diagram_context) const
 {
+	// A variable nobody has given a value to yet -- e.g. one just added to
+	// the template, which is not in the folio's Custom tab until its
+	// properties are opened (#1113) -- must render blank rather than as its
+	// own name, the same as an auto-added but unset one already does (#973).
+	// Collect those from the template text before substituting, so a value
+	// that happens to contain "%something" is never touched.
+	// A bare "%name" is unset only if no key is a prefix of it, because the
+	// substitution below replaces "%key" wherever it appears.
+	static const QRegularExpression rx(
+		QStringLiteral("%\\{([a-z0-9_-]+)\\}|%([a-z0-9_-]+)"));
+	const QStringList keys =
+		diagram_context.keys(DiagramContext::DecreasingLength);
+	QStringList unset;
+	auto it = rx.globalMatch(string);
+	while (it.hasNext()) {
+		const QRegularExpressionMatch m = it.next();
+		const QString name = m.captured(1).isEmpty()
+				? m.captured(2) : m.captured(1);
+		bool known = diagram_context.contains(name);
+		if (!known && m.captured(1).isEmpty()) {
+			for (const QString &key : keys) {
+				if (name.startsWith(key)) { known = true; break; }
+			}
+		}
+		if (!known) unset << m.captured(0);
+	}
+
 	QString interpreted_string = string;
-	foreach (QString key,
-		 diagram_context.keys(DiagramContext::DecreasingLength)) {
+	foreach (QString key, keys) {
 		interpreted_string.replace("%{" % key % "}",
 					   diagram_context[key].toString());
 		interpreted_string.replace("%" % key,
 					   diagram_context[key].toString());
 	}
+	std::sort(unset.begin(), unset.end(),
+		  [](const QString &a, const QString &b) {
+			return a.length() > b.length();
+		  });
+	for (const QString &placeholder : unset)
+		interpreted_string.remove(placeholder);
 	return(interpreted_string);
 }
 
@@ -1827,13 +1944,16 @@ QString TitleBlockTemplate::interpreteVariables(
 	Get list of variables
 	@return The list of string with variables
 */
-QStringList TitleBlockTemplate::listOfVariables()
+QStringList TitleBlockTemplate::listOfVariables() const
 {
 	QStringList list;
-	// Match every "%{name}" placeholder. The bare "%name" form can't be
-	// extracted reliably without the variable list, and templates use the
-	// braced form, so only that is collected here.
-	static const QRegularExpression rx(QStringLiteral("%\\{([^}]+)\\}"));
+	// Match both the braced "%{name}" form and the bare "%name" form
+	// (bugtracker #245): a bare name is taken as the longest run of
+	// identifier characters right after the '%', which correctly stops at
+	// whitespace -- so "%name2 " and "%name2 %name3" are both detected,
+	// matching what previously only worked for the braced form.
+	static const QRegularExpression rx(
+		QStringLiteral("%\\{([^}]+)\\}|%([A-Za-z0-9_-]+)"));
 	// run through each individual cell
 	for (int j = 0 ; j < rows_heights_.count() ; ++ j) {
 		for (int i = 0 ; i < columns_width_.count() ; ++ i) {
@@ -1844,7 +1964,9 @@ QStringList TitleBlockTemplate::listOfVariables()
 			const QString cell_value = cells_[i][j] -> value.name();
 			auto it = rx.globalMatch(cell_value);
 			while (it.hasNext()) {
-				const QString name = it.next().captured(1);
+				const QRegularExpressionMatch m = it.next();
+				const QString name = m.captured(1).isEmpty()
+						? m.captured(2) : m.captured(1);
 				if (!name.isEmpty() && !list.contains(name))
 					list << name;
 			}
@@ -1913,6 +2035,95 @@ void TitleBlockTemplate::renderTextCell(QPainter &painter,
 }
 
 /**
+	@brief TitleBlockTemplate::renderStyledTextCell
+	Render a text \a cell whose label or value has its own font or colour.
+	The text and the alignment are the same as renderTextCell() draws, only
+	the label and the value are formatted separately.
+	@param painter :
+	QPainter used to render the text
+	@param cell :
+	Cell to render
+	@param diagram_context :
+	Diagram context to use to generate the label and the value
+	@param cell_rect :
+	Rectangle delimiting the cell area
+*/
+void TitleBlockTemplate::renderStyledTextCell(QPainter &painter,
+					const TitleBlockCell &cell,
+					const DiagramContext &diagram_context,
+					const QRectF &cell_rect) const
+{
+	// same text as finalTextForCell(), cut in the part that belongs to the
+	// label and the part that belongs to the value
+	const QChar value_mark(0x1);
+	QString label;
+	QString value = interpreteVariables(cell.value.name(), diagram_context);
+	QString after_value;
+	if (cell.display_label && !cell.label.isEmpty()) {
+		label = tr(" %1: %2", "titleblock content - please let the blank space at the beginning")
+			.arg(interpreteVariables(cell.label.name(), diagram_context))
+			.arg(value_mark);
+	} else {
+		label = tr(" %1").arg(value_mark);
+	}
+	const int mark_position = label.indexOf(value_mark);
+	after_value = label.mid(mark_position + 1);
+	label.truncate(mark_position);
+	value += after_value;
+	if (label.trimmed().isEmpty() && value.isEmpty()) return;
+
+	const QFont cell_font = TitleBlockTemplate::fontForCell(cell);
+	auto add_text = [&](QTextCursor &cursor,
+			    const QString &text,
+			    const QString &font_description,
+			    const QColor &color) {
+		QTextCharFormat format;
+		QFont font = cell_font;
+		if (!font_description.isEmpty()) font.fromString(font_description);
+		format.setFont(font);
+		format.setForeground(color.isValid() ? color : painter.pen().color());
+		cursor.insertText(text, format);
+	};
+
+	QTextDocument document;
+	document.setDocumentMargin(0);
+	document.setDefaultFont(cell_font);
+	// like renderTextCell(), never wrap: a text too wide is shrunk or clipped
+	QTextOption text_option;
+	text_option.setWrapMode(QTextOption::NoWrap);
+	document.setDefaultTextOption(text_option);
+	QTextCursor cursor(&document);
+	QTextBlockFormat block_format;
+	block_format.setAlignment(Qt::Alignment(cell.alignment & Qt::AlignHorizontal_Mask));
+	cursor.setBlockFormat(block_format);
+	add_text(cursor, label, cell.label_font, cell.label_color);
+	add_text(cursor, value, cell.value_font, cell.value_color);
+
+	// as renderTextCell() does, shrink a text that does not fit the cell
+	document.adjustSize();
+	qreal ratio = 1.0;
+	if (cell.hadjust && document.idealWidth() > cell_rect.width()) {
+		ratio = cell_rect.width() / document.idealWidth();
+	}
+	document.setTextWidth(cell_rect.width() / ratio);
+
+	qreal y = cell_rect.top();
+	const qreal text_height = document.size().height() * ratio;
+	if (cell.alignment & Qt::AlignVCenter) {
+		y += (cell_rect.height() - text_height) / 2;
+	} else if (cell.alignment & Qt::AlignBottom) {
+		y += cell_rect.height() - text_height;
+	}
+
+	painter.save();
+	painter.setClipRect(cell_rect, Qt::IntersectClip);
+	painter.translate(cell_rect.left(), y);
+	painter.scale(ratio, ratio);
+	document.drawContents(&painter);
+	painter.restore();
+}
+
+/**
 	@brief TitleBlockTemplate::renderTextCellDxf
 	@param file_path
 	@param text
@@ -1922,6 +2133,7 @@ void TitleBlockTemplate::renderTextCell(QPainter &painter,
 	@param w
 	@param h
 	@param color
+	@param dxf_transform : see renderDxf()
 */
 void TitleBlockTemplate::renderTextCellDxf(
 		QString &file_path,
@@ -1931,7 +2143,8 @@ void TitleBlockTemplate::renderTextCellDxf(
 		qreal y,
 		qreal w,
 		qreal h,
-		int color) const
+		int color,
+		const QTransform &dxf_transform) const
 {
 	if (text.isEmpty()) return;
 	QFont text_font = TitleBlockTemplate::fontForCell(cell);
@@ -1981,32 +2194,64 @@ void TitleBlockTemplate::renderTextCellDxf(
 	}
 
 	//painter.setFont(text_font);
-	qreal ratio = 1.0;
 
-	if (cell.hadjust)
+		//A cell can hold several lines, which the screen shows one under the
+		//other (QPainter::drawText()). A DXF TEXT is a single line, and a line
+		//break inside one breaks the file (FINDINGS F052), so each line gets
+		//its own, stacked as the cell's vertical alignment says: the first at
+		//y1 when aligned to the top, the last at y1 when aligned to the
+		//bottom, the block centred on y1 otherwise. Spacing as the diagram
+		//texts' DXF export: 1.6 times the text height. A single line is
+		//written exactly as before.
+	const QStringList lines = text.split(QRegularExpression(QStringLiteral("\r\n|\r|\n")));
+	const qreal line_spacing = textHeight * Createdxf::yScale * 1.6;
+	const int last = lines.size() - 1;
+	const qreal rotation = qRadiansToDegrees(
+				qAtan2(dxf_transform.m12(), dxf_transform.m11()));
+	for (int i = 0 ; i < lines.size() ; ++i)
 	{
-	// Scale font width to fit string in cell width w
-	// As DXF font aspect ratio is implementation dependent we add a fudge-factor based on tests with AutoCAD
-		int len = text.length() * textHeight * Createdxf::xScale * 1.2;
+		const QString &line = lines.at(i);
+		if (line.isEmpty()) continue;
 
-		if(len > w)
-			ratio = (w/len);
+		qreal offset; // upward, from y1
+		if (vAlign == 3)
+			offset = -i * line_spacing;
+		else if (vAlign == 2)
+			offset = (last / 2.0 - i) * line_spacing;
+		else
+			offset = (last - i) * line_spacing;
+
+		qreal ratio = 1.0;
+
+		if (cell.hadjust)
+		{
+		// Scale font width to fit string in cell width w
+		// As DXF font aspect ratio is implementation dependent we add a fudge-factor based on tests with AutoCAD
+			int len = line.length() * textHeight * Createdxf::xScale * 1.2;
+
+			if(len > w)
+				ratio = (w/len);
+		}
+
+		// x offset value below currently set heuristically based on appearance...
+		const QPointF insert = dxf_transform.map(
+					QPointF(x - 2*Createdxf::xScale, y1 + offset));
+		const QPointF align = dxf_transform.map(QPointF(x2, y1 + offset));
+		Createdxf::drawTextAligned(
+					file_path,
+					line,
+					insert.x(),
+					insert.y(),
+					textHeight*Createdxf::yScale,
+					rotation,
+					0,
+					hAlign,
+					vAlign,
+					align.x(),
+					align.y(),
+					ratio,
+					color);
 	}
-
-	// x offset value below currently set heuristically based on appearance...
-	Createdxf::drawTextAligned(
-				file_path,
-				text,
-				x - 2*Createdxf::xScale,
-				y1,
-				textHeight*Createdxf::yScale,
-				0,
-				0,
-				hAlign,
-				vAlign,
-				x2,
-				ratio,
-				color);
 }
 
 /**
@@ -2213,3 +2458,12 @@ int TitleBlockTemplate::lengthRange(
 	return(length);
 }
 
+/**
+	@brief TitleBlockTemplate::setPreviewDimension
+	Set the preview width and alignment
+	@param dimension : New width and alignment
+*/
+void TitleBlockTemplate::setPreviewDimension(const TitleBlockDimension &dimension)
+{
+	m_align_ = dimension.align;
+}

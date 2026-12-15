@@ -16,10 +16,12 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include "addgraphicsobjectcommand.h"
-#include "../qetgraphicsitem/qetgraphicsitem.h"
-#include "../qetgraphicsitem/independenttextitem.h"
-#include "../qetgraphicsitem/conductor.h"
-#include "../diagram.h"
+#include <cable/cablemanager.h>
+#include <qetgraphicsitem/qetgraphicsitem.h>
+#include <qetgraphicsitem/independenttextitem.h>
+#include <qetgraphicsitem/conductor.h>
+#include <diagram.h>
+#include <qetproject.h>
 
 /**
  * @brief AddGraphicsObjectCommand::AddGraphicsObjectCommand
@@ -36,7 +38,7 @@ AddGraphicsObjectCommand::AddGraphicsObjectCommand(QGraphicsObject *qgo, Diagram
 	m_diagram(diagram),
 	m_pos(pos)
 {
-	setText(QObject::tr("Ajouter ") + itemText());
+	setText(QObject::tr("Add ") + itemText());
 	m_diagram->qgiManager().manage(m_item);
 }
 
@@ -57,6 +59,12 @@ void AddGraphicsObjectCommand::undo()
 	{
 		m_diagram->showMe();
 		m_diagram->removeItem(m_item);
+			//The wire a mark of a cable stood on is gone: that mark
+			//names no wire any more, and whichever wire comes to
+			//stand on it takes it (rebindOrphanCores)
+		if (m_item->type() == Conductor::Type) {
+			CableManager::rebindOrphanCores(m_diagram->project());
+		}
 	}
 	QUndoCommand::undo();
 }
@@ -72,6 +80,12 @@ void AddGraphicsObjectCommand::redo()
 		m_diagram->showMe();
 		m_diagram->addItem(m_item);
 		m_item->setPos(m_pos);
+			//A wire drawn across an existing cable line takes the
+			//core whose mark it stands under, without the cable
+			//having to be moved first (rebindOrphanCores)
+		if (m_item->type() == Conductor::Type) {
+			CableManager::rebindOrphanCores(m_diagram->project());
+		}
 	}
 	QUndoCommand::redo();
 }
@@ -85,10 +99,10 @@ QString AddGraphicsObjectCommand::itemText() const
 	if (auto qgi = dynamic_cast<QetGraphicsItem *>(m_item.data())) {
 		return qgi->name();
 	} else if (dynamic_cast<IndependentTextItem *>(m_item.data())) {
-		return QObject::tr("un champ texte");
+		return QObject::tr("a text field");
 	} else if (dynamic_cast<Conductor *>(m_item.data())) {
-		return QObject::tr("un conducteur");
+		return QObject::tr("a conductor");
 	} else {
-		return QObject::tr("un element graphique");
+		return QObject::tr("a graphic element");
 	}
 }

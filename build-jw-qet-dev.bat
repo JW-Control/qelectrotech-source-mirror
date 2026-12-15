@@ -8,7 +8,7 @@ set "UCRT_BIN=%MSYS_ROOT%\ucrt64\bin"
 set "PATH=%UCRT_BIN%;%PATH%"
 set "CMAKE=%UCRT_BIN%\cmake.exe"
 set "NINJA=%UCRT_BIN%\ninja.exe"
-set "BUILD_DIR=%REPO%\build\jw-qet-dev"
+set "BUILD_DIR=%REPO%\build\jw-qet-dev-qt6"
 
 set "BUILD_TYPE=RelWithDebInfo"
 if defined JW_QET_BUILD_TYPE set "BUILD_TYPE=%JW_QET_BUILD_TYPE%"
@@ -67,9 +67,9 @@ if not exist "%BUILD_DIR%\CMakeCache.txt" (
     "%CMAKE%" -S "%REPO%" -B "%BUILD_DIR%" -G Ninja ^
       -DCMAKE_BUILD_TYPE=%BUILD_TYPE% ^
       -DCMAKE_PREFIX_PATH=C:/msys64/ucrt64 ^
-      -DQt5_DIR=C:/msys64/ucrt64/lib/cmake/Qt5 ^
-      -DQT_VERSION_MAJOR=5 ^
-      -DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON ^
+      -DQt6_DIR=C:/msys64/ucrt64/lib/cmake/Qt6 ^
+      -DBUILD_WITH_KF=ON ^
+      -DBUILD_KF=OFF ^
       -DPACKAGE_TESTS=OFF ^
       -DCMAKE_POLICY_DEFAULT_CMP0077=NEW ^
       -DCMAKE_POLICY_VERSION_MINIMUM=3.5 ^

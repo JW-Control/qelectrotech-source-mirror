@@ -16,23 +16,25 @@
 	along with QElectroTech.  If not, see <http://www.gnu.org/licenses/>.
 */
 #include <QComboBox>
+#include <QMimeData>
 
 #include "freeterminalmodel.h"
-#include "../../elementprovider.h"
-#include "../../utils/qetutils.h"
-#include "../../qetgraphicsitem/terminalelement.h"
-#include "../realterminal.h"
-#include "../../qetinformation.h"
+#include <elementprovider.h>
+#include <utils/qetutils.h>
+#include <qetgraphicsitem/terminalelement.h>
+#include <TerminalStrip/realterminal.h>
+#include <qetinformation.h>
 
 const int LABEL_CELL = 0;
 const int XREF_CELL = 1;
 const int TYPE_CELL = 2;
 const int FUNCTION_CELL = 3;
-const int LED_CELL = 4;
+const int FORM_CELL = 4;
+const int LED_CELL = 5;
 
-const int COLUMN_COUNT = 5;
+const int COLUMN_COUNT = 6;
 
-static QVector<bool> UNMODIFIED_CELL_VECTOR{false, false, false, false, false};
+static QVector<bool> UNMODIFIED_CELL_VECTOR{false, false, false, false, false, false};
 
 FreeTerminalModel::Column FreeTerminalModel::columnTypeForIndex(const QModelIndex &index)
 {
@@ -43,7 +45,8 @@ FreeTerminalModel::Column FreeTerminalModel::columnTypeForIndex(const QModelInde
 			case 1 : return XRef;
 			case 2 : return Type;
 			case 3 : return Function;
-			case 4 : return Led;
+			case 4 : return Form;
+			case 5 : return Led;
 			default : return Invalid;
 		}
 	}
@@ -126,6 +129,7 @@ QVariant FreeTerminalModel::data(const QModelIndex &index, int role) const
 			case XREF_CELL : return real_t_data.Xref_;
 			case TYPE_CELL : return ElementData::translatedTerminalType(real_t_data.type_);
 			case FUNCTION_CELL: return ElementData::translatedTerminalFunction(real_t_data.function_);
+			case FORM_CELL: return ElementData::translatedTerminalForm(real_t_data.form_);
 			default : return QVariant();
 		}
 	}
@@ -182,7 +186,14 @@ bool FreeTerminalModel::setData(const QModelIndex &index, const QVariant &value,
 		modified_ = true;
 		modified_cell = FUNCTION_CELL;
 	}
-	else if (column_ == LED_CELL)
+	else if (column_ == FORM_CELL &&
+			 role == Qt::EditRole)
+	{
+		mrtd.form_ = value.value<ElementData::TerminalForm>();
+		modified_ = true;
+		modified_cell = FORM_CELL;
+	}
+	else if (column_ == LED_CELL && mrtd.led_ != value.toBool())
 	{
 		mrtd.led_ = value.toBool();
 		modified_ = true;
@@ -225,9 +236,10 @@ QVariant FreeTerminalModel::headerData(int section, Qt::Orientation orientation,
 		{
 			switch (section) {
 				case LABEL_CELL:    return tr("Label");
-				case XREF_CELL:     return tr("Référence croisé");
+				case XREF_CELL:     return tr("Cross-reference");
 				case TYPE_CELL:     return tr("Type");
-				case FUNCTION_CELL: return tr("Fonction");
+				case FUNCTION_CELL: return tr("Function");
+				case FORM_CELL:     return tr("Form");
 				case LED_CELL:      return tr("led");
 				default : return QVariant();
 			}
@@ -239,10 +251,10 @@ QVariant FreeTerminalModel::headerData(int section, Qt::Orientation orientation,
 
 Qt::ItemFlags FreeTerminalModel::flags(const QModelIndex &index) const
 {
-	Qt::ItemFlags flags = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
+	Qt::ItemFlags flags = Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsDragEnabled;
 
 	auto c = index.column();
-	if (c == LABEL_CELL || c == TYPE_CELL || c == FUNCTION_CELL)
+	if (c == LABEL_CELL || c == TYPE_CELL || c == FUNCTION_CELL || c == FORM_CELL)
 		flags = flags | Qt::ItemIsEditable;
 	if (c == LED_CELL) {
 		flags = flags | Qt::ItemIsUserCheckable;
@@ -320,6 +332,73 @@ QVector<QSharedPointer<RealTerminal> > FreeTerminalModel::realTerminalForIndex(c
 	return vector_;
 }
 
+QStringList FreeTerminalModel::mimeTypes() const {
+	return QStringList{freeTerminalMimeType()};
+}
+
+/**
+ * @brief FreeTerminalModel::mimeData
+ * @param indexes
+ * @return the uuids of the terminal elements of the rows in @a indexes,
+ * to be dropped on a terminal strip of the terminal strip tree.
+ */
+QMimeData *FreeTerminalModel::mimeData(const QModelIndexList &indexes) const
+{
+	QVector<QUuid> uuids;
+	for (const auto &real_t : realTerminalForIndex(indexes)) {
+		uuids.append(real_t->elementUuid());
+	}
+	return mimeDataForUuids(uuids);
+}
+
+/**
+ * @brief FreeTerminalModel::freeTerminalMimeType
+ * @return the mime type of a drag of free terminals
+ */
+QString FreeTerminalModel::freeTerminalMimeType() {
+	return QStringLiteral("application/x-qet-free-terminal-uuids");
+}
+
+/**
+ * @brief FreeTerminalModel::uuidsFromMimeData
+ * @param mime_data
+ * @return the uuids of the terminal elements carried by @a mime_data,
+ * empty if it is not a drag of free terminals.
+ */
+QVector<QUuid> FreeTerminalModel::uuidsFromMimeData(const QMimeData *mime_data)
+{
+	QVector<QUuid> uuids;
+	if (!mime_data || !mime_data->hasFormat(freeTerminalMimeType())) {
+		return uuids;
+	}
+
+	const auto lines = QString::fromLatin1(mime_data->data(freeTerminalMimeType())).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+	for (const auto &line : lines) {
+		const QUuid uuid(line);
+		if (!uuid.isNull()) {
+			uuids.append(uuid);
+		}
+	}
+	return uuids;
+}
+
+/**
+ * @brief FreeTerminalModel::mimeDataForUuids
+ * @param uuids
+ * @return a new QMimeData carrying the uuids of terminal elements in @a uuids
+ */
+QMimeData *FreeTerminalModel::mimeDataForUuids(const QVector<QUuid> &uuids)
+{
+	QStringList lines;
+	for (const auto &uuid : uuids) {
+		lines.append(uuid.toString());
+	}
+
+	auto mime_data = new QMimeData();
+	mime_data->setData(freeTerminalMimeType(), lines.join(QLatin1Char('\n')).toLatin1());
+	return mime_data;
+}
+
 /**
  * @brief FreeTerminalModel::fillTerminalVector
  */
@@ -327,12 +406,12 @@ void FreeTerminalModel::fillTerminalVector()
 {
     if (m_project) {
         ElementProvider provider_(m_project);
-        auto free_terminal_vector = provider_.freeTerminal();
+        auto free_terminal_vector = provider_.freeTerminalBlocks();
 
         std::sort(free_terminal_vector.begin(), free_terminal_vector.end(),
                   [](TerminalElement *a, TerminalElement *b)
                   {
-                      return QETUtils::sortBeginIntString(a->elementData().m_informations.value(QETInformation::ELMT_LABEL).toString(),
+                      return QETUtils::naturalLessThan(a->elementData().m_informations.value(QETInformation::ELMT_LABEL).toString(),
                                                           b->elementData().m_informations.value(QETInformation::ELMT_LABEL).toString());
                   });
 
@@ -361,6 +440,11 @@ QWidget *FreeTerminalModelDelegate::createEditor(QWidget *parent, const QStyleOp
 		qcb->addItem(ElementData::translatedTerminalType(ElementData::TTSectional), ElementData::TTSectional);
 		qcb->addItem(ElementData::translatedTerminalType(ElementData::TTDiode),     ElementData::TTDiode);
 		qcb->addItem(ElementData::translatedTerminalType(ElementData::TTGround),    ElementData::TTGround);
+		qcb->addItem(ElementData::translatedTerminalType(ElementData::TTAntiParallelDiodes), ElementData::TTAntiParallelDiodes);
+		qcb->addItem(ElementData::translatedTerminalType(ElementData::TTResistor),     ElementData::TTResistor);
+		qcb->addItem(ElementData::translatedTerminalType(ElementData::TTVaristor),     ElementData::TTVaristor);
+		qcb->addItem(ElementData::translatedTerminalType(ElementData::TTTestSocket),   ElementData::TTTestSocket);
+		qcb->addItem(ElementData::translatedTerminalType(ElementData::TTDiodeReversed), ElementData::TTDiodeReversed);
 
 		return qcb;
 	}

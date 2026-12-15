@@ -17,10 +17,22 @@
 */
 #include "diagramtextitem.h"
 
-#include "../diagram.h"
-#include "../diagramcommands.h"
-#include "../qetapp.h"
-#include "../richtext/richtexteditor_p.h"
+#include <diagram.h>
+#include <diagramcommands.h>
+#include <drawinglayers/drawinglayers.h>
+#include "dynamicelementtextitem.h"
+#include <qetproject.h>
+#include <qetapp.h>
+#include <richtext/richtexteditor_p.h>
+#include <textanchor.h>
+#include <utils/qetutils.h>
+#include <QetGraphicsItemModeler/textresizehandles.h>
+
+#include <QAbstractTextDocumentLayout>
+#include <QStyleOptionGraphicsItem>
+#include <QTextCursor>
+#include <QTextBlock>
+#include <QTextLayout>
 
 /**
 	@brief DiagramTextItem::DiagramTextItem
@@ -54,7 +66,10 @@ void DiagramTextItem::build()
 	setFont(QETApp::diagramTextsItemFont());
 	setFlags(QGraphicsItem::ItemIsSelectable|QGraphicsItem::ItemIsMovable | QGraphicsItem::ItemSendsGeometryChanges);
 	setNoEditable(false);
-	setToolTip(tr("Maintenir ctrl pour un déplacement libre"));
+	setToolTip(tr("Hold ctrl to free movement"));
+		//The text shown in another language is built again from the source
+	connect(document(), &QTextDocument::contentsChanged, this, [this]() {m_translated.reset();});
+	connect(this, &DiagramTextItem::fontChanged, this, [this]() {m_translated.reset();});
 }
 
 /**
@@ -194,6 +209,41 @@ Qt::Alignment DiagramTextItem::alignment() const
 }
 
 /**
+	@brief DiagramTextItem::anchorPos
+	@return the anchor point of this text, in parent coordinates:
+	the point of the text chosen by the alignment (top-left, right edge,
+	centre...). For a top-left aligned text this is pos().
+	The anchor stays in place when the text changes, see finishAlignment().
+*/
+QPointF DiagramTextItem::anchorPos() const
+{
+	return TextAnchor::pos(this, m_alignment);
+}
+
+/**
+	@brief DiagramTextItem::setAnchorPos
+	Move this text so that its anchor point (see anchorPos()) is at anchor.
+	@param anchor : in parent coordinates
+*/
+void DiagramTextItem::setAnchorPos(const QPointF &anchor)
+{
+	setPos(TextAnchor::itemPosFor(this, m_alignment, anchor));
+}
+
+/**
+	@brief DiagramTextItem::setAlignmentAtAnchor
+	Change the alignment and move the text so that its new anchor point
+	is where the previous one was.
+	@param alignment
+*/
+void DiagramTextItem::setAlignmentAtAnchor(const Qt::Alignment &alignment)
+{
+	const QPointF anchor = anchorPos();
+	setAlignment(alignment);
+	setAnchorPos(anchor);
+}
+
+/**
 	@brief DiagramTextItem::frameRect
 	@return the rect used to draw a frame around this text
 */
@@ -217,14 +267,92 @@ QRectF DiagramTextItem::frameRect() const
 	return QRectF(pos, size);
 }
 
+/**
+	@brief DiagramTextItem::writtenRect
+	@return the rect around the lines actually written, in this item's
+	coordinates: narrower than boundingRect() for a text kept at a fixed
+	width, and placed as the text is aligned. A text with nothing written
+	gives its bounding rect, so that it can still be picked.
+*/
+QRectF DiagramTextItem::writtenRect() const
+{
+	QRectF written;
+	QAbstractTextDocumentLayout *layout = document()->documentLayout();
+	for (QTextBlock block = document()->begin(); block.isValid(); block = block.next())
+	{
+		const QTextLayout *lines = block.layout();
+		if (!lines)
+			continue;
+		const QPointF origin = layout->blockBoundingRect(block).topLeft();
+		for (int i = 0; i < lines->lineCount(); ++i)
+		{
+			const QRectF line = lines->lineAt(i).naturalTextRect().translated(origin);
+			if (line.width() > 0)
+				written |= line;
+		}
+	}
+	if (written.isEmpty())
+		return boundingRect();
+		//A little room around the letters, as the frame keeps
+	return written.adjusted(-1, -1, 1, 1) & boundingRect();
+}
+
+/**
+	@brief DiagramTextItem::shape
+	@return the lines written as the place to click: the empty part of a
+	fixed-width text belongs to whatever lies beneath it. While editing,
+	the whole box, so that a click anywhere in it moves the cursor.
+*/
+QPainterPath DiagramTextItem::shape() const
+{
+	QPainterPath path;
+	path.addRect(isEditing() ? boundingRect() : writtenRect());
+	return path;
+}
+
+/**
+	@brief DiagramTextItem::contains
+	QGraphicsTextItem answers from its whole box: answer from shape(), so
+	that hovering and picking at a point follow it too.
+*/
+bool DiagramTextItem::contains(const QPointF &point) const
+{
+	return shape().contains(point);
+}
+
 void DiagramTextItem::setHtml(const QString &text)
 {
 	QGraphicsTextItem::setHtml(text);
 	m_is_html = true;
+
+	m_non_left_alignment = false;
+	QTextBlock block = document()->begin();
+	while (block.isValid()) {
+		Qt::Alignment a = block.blockFormat().alignment();
+		if (a & Qt::AlignHCenter || a & Qt::AlignRight || a & Qt::AlignJustify) {
+			m_non_left_alignment = true;
+			break;
+		}
+		block = block.next();
+	}
+
+		//Room for centred or right-aligned lines, unless the user has
+		//given this text a width of its own
+	if (m_non_left_alignment && !hasUserTextWidth()) {
+		document()->setTextWidth(document()->idealWidth() + 40.0);
+	}
 }
 
 void DiagramTextItem::setPlainText(const QString &text)
 {
+		//The same text is drawn again as it is: rebuilding the document
+		//would cost the text layout again for nothing. A conductor's text
+		//is re-set on every project information change and every clean or
+		//dirty turn of the undo stack, which reaches every text of every
+		//folio built (Conductor::refreshText).
+	if (!m_is_html && text == toPlainText()) {
+		return;
+	}
 	QGraphicsTextItem::setPlainText(text);
 	m_is_html = false;
 }
@@ -232,6 +360,73 @@ void DiagramTextItem::setPlainText(const QString &text)
 bool DiagramTextItem::isHtml() const
 {
 	return m_is_html;
+}
+
+/**
+	@brief DiagramTextItem::translatedDocument
+	The text in the project's active language, as a copy of the source
+	text: the source itself is never changed, so saving and editing see the
+	words as drawn.
+	@return the copy to show, or nullptr to show the source text
+*/
+const QTextDocument *DiagramTextItem::translatedDocument() const
+{
+	if (isEditing()) {
+		return nullptr;
+	}
+	const Diagram *folio = diagram();
+	const QETProject *project = folio ? folio->project() : nullptr;
+	if (!project) {
+		return nullptr;
+	}
+	const QString source = toPlainText();
+	const QString shown = project->languages().translate(source);
+	if (shown == source) {
+		m_translated.reset();
+		return nullptr;
+	}
+	if (!m_translated || m_translated->toPlainText() != shown) {
+		QTextCursor first(document());
+		first.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor);
+		const QTextCharFormat format = first.charFormat();
+		m_translated.reset(document()->clone());
+		m_translated->setPlainText(shown);
+		QTextCursor all(m_translated.data());
+		all.select(QTextCursor::Document);
+		all.mergeCharFormat(format);
+		m_translated->setDefaultTextOption(document()->defaultTextOption());
+		m_translated->setTextWidth(document()->textWidth());
+	}
+	return m_translated.data();
+}
+
+/**
+	@brief DiagramTextItem::shownDocument
+	@return the text as it is drawn: in the project's active language when
+	it has words for it, else the source text. For the exports which write
+	the words themselves.
+*/
+const QTextDocument *DiagramTextItem::shownDocument() const
+{
+	const QTextDocument *translated = translatedDocument();
+	return translated ? translated : document();
+}
+
+/**
+	@brief DiagramTextItem::paintText
+	Draw the text: in the project's active language when it has words for
+	it, else as QGraphicsTextItem draws it.
+*/
+void DiagramTextItem::paintText(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget)
+{
+	const QTextDocument *translated = translatedDocument();
+	if (!translated) {
+		QGraphicsTextItem::paint(painter, option, widget);
+		return;
+	}
+	QAbstractTextDocumentLayout::PaintContext context;
+	context.palette.setColor(QPalette::Text, defaultTextColor());
+	translated->documentLayout()->draw(painter, context);
 }
 
 /**
@@ -245,7 +440,26 @@ bool DiagramTextItem::isHtml() const
 void DiagramTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *option, QWidget *widget)
 {
 	painter -> setRenderHint(QPainter::Antialiasing, false);
-	QGraphicsTextItem::paint(painter, option, widget);
+
+		//Outside editing, the selection is drawn around the lines written,
+		//not around the whole width a fixed-width text keeps free
+	const bool outline = option && (option->state & QStyle::State_Selected) && !isEditing();
+	if (outline)
+	{
+		QStyleOptionGraphicsItem plain(*option);
+		plain.state &= ~(QStyle::State_Selected | QStyle::State_HasFocus);
+		paintText(painter, &plain, widget);
+
+		painter -> save();
+		painter -> setBrush(Qt::NoBrush);
+		QPen pen(Qt::black, 0, Qt::DashLine);
+		pen.setCosmetic(true);
+		painter -> setPen(pen);
+		painter -> drawRect(writtenRect());
+		painter -> restore();
+	}
+	else
+		paintText(painter, option, widget);
 
 	if (m_mouse_hover && !isSelected())
 	{
@@ -262,7 +476,7 @@ void DiagramTextItem::paint(QPainter *painter, const QStyleOptionGraphicsItem *o
 		t.setStyle(Qt::DashDotLine);
 		t.setCosmetic(true);
 		painter -> setPen(t);
-		painter -> drawRoundedRect(boundingRect(), 10, 10);
+		painter -> drawRoundedRect(writtenRect(), 2, 2);
 
 		painter -> restore();
 	}
@@ -281,6 +495,7 @@ void DiagramTextItem::focusInEvent(QFocusEvent *event)
 	
 	m_previous_html_text = toHtml();
 	m_previous_text = toPlainText();
+	refreshTextResizeHandles();
 }
 
 /**
@@ -301,8 +516,93 @@ void DiagramTextItem::focusOutEvent(QFocusEvent *event)
 		//Bad hack to be re-entrant
 	setTextInteractionFlags(Qt::NoTextInteraction);
 
-	setFlag(QGraphicsItem::ItemIsMovable, true);
+	const bool locked = DrawingLayers::isLocked(this);
+	setFlag(QGraphicsItem::ItemIsMovable, ! locked);
+	setFlag(QGraphicsItem::ItemIsSelectable, ! locked);
 	setFlag(QGraphicsTextItem::ItemIsFocusable, false);
+	refreshTextResizeHandles();
+}
+
+/**
+	@brief DiagramTextItem::itemChange
+	Show or hide the resize handles with the selection and the scene.
+	@param change
+	@param value
+	@return
+*/
+QVariant DiagramTextItem::itemChange(GraphicsItemChange change, const QVariant &value)
+{
+		//Also when the text comes back to a scene: Qt keeps it selected
+		//across removeItem()/addItem() (undoing a delete) and sends no
+		//selection change, and its handles were removed with the scene.
+	if (change == QGraphicsItem::ItemSelectedHasChanged
+		|| change == QGraphicsItem::ItemSceneHasChanged)
+		refreshTextResizeHandles();
+
+	return QGraphicsTextItem::itemChange(change, value);
+}
+
+/**
+	@brief DiagramTextItem::textResizeHandlesWanted
+	@return true when the corner handles to change the width of this text
+	should be shown. A text without a "textWidth" property never has them.
+*/
+bool DiagramTextItem::textResizeHandlesWanted() const
+{
+	return false;
+}
+
+/**
+	@brief DiagramTextItem::isEditing
+	@return true while the text itself is being typed in
+*/
+bool DiagramTextItem::isEditing() const
+{
+	return textInteractionFlags() & Qt::TextEditable;
+}
+
+/**
+	@brief DiagramTextItem::refreshTextResizeHandles
+	Create or remove the corner handles to change the width of this text,
+	according to textResizeHandlesWanted().
+	Called from itemChange() and when the edition starts or ends, not from
+	paint(): moving items from paint() left fragments behind
+	(qelectrotech#1002).
+*/
+void DiagramTextItem::refreshTextResizeHandles()
+{
+	const bool wanted = scene() && textResizeHandlesWanted();
+	if (wanted && !m_resize_handles)
+	{
+		m_resize_handles = new TextResizeHandles(this, QETUtils::graphicsHandlerSize(this));
+		connect(m_resize_handles, &TextResizeHandles::resizeFinished,
+				this, &DiagramTextItem::pushResizeCommand);
+	}
+	else if (!wanted && m_resize_handles) {
+		removeTextResizeHandles();
+	}
+}
+
+/**
+	@brief DiagramTextItem::removeTextResizeHandles
+*/
+void DiagramTextItem::removeTextResizeHandles()
+{
+	delete m_resize_handles;
+	m_resize_handles = nullptr;
+}
+
+/**
+	@brief DiagramTextItem::pushResizeCommand
+	Make the width change done with the resize handles undoable. The change
+	is already applied, live during the drag.
+*/
+void DiagramTextItem::pushResizeCommand(qreal old_width, qreal new_width,
+										QPointF old_pos, QPointF new_pos)
+{
+	if (Diagram *diagram_ = diagram())
+		diagram_->undoStack().push(new TextResizeCommand(this, old_width, new_width,
+														 old_pos, new_pos));
 }
 
 /**
@@ -310,6 +610,10 @@ void DiagramTextItem::focusOutEvent(QFocusEvent *event)
 	@param event un QGraphicsSceneMouseEvent decrivant le double-clic
 */
 void DiagramTextItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) {
+	if (DrawingLayers::isLocked(this)) {
+		event->ignore();
+		return;
+	}
 	if (!(textInteractionFlags() & Qt::TextEditable) && !m_no_editable) {
 		// rend le champ de texte editable
 		setTextInteractionFlags(Qt::TextEditorInteraction);
@@ -327,6 +631,11 @@ void DiagramTextItem::mouseDoubleClickEvent(QGraphicsSceneMouseEvent *event) {
 */
 void DiagramTextItem::mousePressEvent (QGraphicsSceneMouseEvent *event)
 {
+	if (DrawingLayers::isLocked(this))
+	{
+		event->ignore();
+		return;
+	}
 	if (event->button() == Qt::LeftButton)
 	{
 		m_first_move = true;
@@ -350,11 +659,17 @@ void DiagramTextItem::mouseMoveEvent(QGraphicsSceneMouseEvent *event) {
 		if(diagram_ && m_first_move)
 			diagram_->elementsMover().beginMovement(diagram_, this);
 
+		if (diagram_ && diagram_->elementsMover().holds(this)) {
+			m_first_move = false;
+			event->accept();
+			return;
+		}
+
 		QPointF old_pos = pos();
 
 		//Set the actual pos
 		QPointF new_pos = event->scenePos() + m_mouse_to_origin_movement;
-		event->modifiers() == Qt::ControlModifier ? setPos(new_pos) : setPos(Diagram::snapToGrid(new_pos));
+		event->modifiers() == Qt::ControlModifier ? setPos(new_pos) : setPos(Diagram::snapToTextGrid(new_pos, this));
 
 
 		//Update the actual movement for other selected item
@@ -466,9 +781,35 @@ void DiagramTextItem::edit()
 		parent = scene()->views().first();
 
 	qdesigner_internal::RichTextEditorDialog editor(parent);
-	connect(&editor, &qdesigner_internal::RichTextEditorDialog::applyEditText, [this](QString text) {this->setHtml(text);});
+	editor.setDefaultFont(font());
 	editor.setText(toHtml());
+
+	QVector<Qt::Alignment> alignments;
+	connect(&editor, &qdesigner_internal::RichTextEditorDialog::applyEditText,
+			this, [this, &editor, &alignments](const QString &text) {
+		alignments = editor.blockAlignments();
+		this->setHtml(text);
+	});
 	editor.exec();
+
+	if (!alignments.isEmpty()) {
+		QTextCursor cursor(document());
+		cursor.beginEditBlock();
+		QTextBlock block = document()->begin();
+		int i = 0;
+		while (block.isValid() && i < alignments.size()) {
+			Qt::Alignment align = alignments.at(i);
+			if (align != Qt::AlignLeft && align != Qt::Alignment()) {
+				QTextBlockFormat fmt;
+				fmt.setAlignment(align);
+				cursor.setPosition(block.position());
+				cursor.setBlockFormat(fmt);
+			}
+			block = block.next();
+			i++;
+		}
+		cursor.endEditBlock();
+	}
 }
 
 
@@ -486,7 +827,9 @@ void DiagramTextItem::hoverEnterEvent(QGraphicsSceneHoverEvent *e) {
 	
 	// Add movement instruction for DynamicElementTextItem
 	if (inherits("DynamicElementTextItem")) {
-		str_ToolTip += tr("\n<Shift> to move");
+		str_ToolTip += DynamicElementTextItem::dragMovesTextAlone()
+				? tr("\nHold Shift and drag to move the symbol")
+				: tr("\nHold Shift and drag to move this text on its own");
 	}
 	
 	setToolTip(str_ToolTip);

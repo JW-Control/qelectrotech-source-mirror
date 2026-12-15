@@ -17,9 +17,11 @@
 */
 #include "xmlprojectelementcollectionitem.h"
 
-#include "../qeticons.h"
-#include "../qetproject.h"
+#include <qeticons.h>
+#include <qetproject.h>
 #include "xmlelementcollection.h"
+
+#include <QFileInfo>
 
 /**
 	@brief XmlProjectElementCollectionItem::XmlProjectElementCollectionItem
@@ -58,10 +60,7 @@ QString XmlProjectElementCollectionItem::localName()
 		return text();
 
 	if (isCollectionRoot()) {
-		if (m_project->title().isEmpty())
-			setText(QObject::tr("Projet sans titre"));
-		else
-			setText(m_project->title());
+		updateProjectName();
 	}
 	else {
 		ElementsLocation location (embeddedPath(), m_project);
@@ -69,6 +68,25 @@ QString XmlProjectElementCollectionItem::localName()
 	}
 
 	return text();
+}
+
+/**
+	@brief XmlProjectElementCollectionItem::updateProjectName
+	Set the displayed name of the collection root from the project :
+	its title, or its file name when it has no title, like the project panel.
+	Does nothing if this item is not the root of the collection.
+*/
+void XmlProjectElementCollectionItem::updateProjectName()
+{
+	if (!isCollectionRoot() || !m_project)
+		return;
+
+	if (!m_project->title().isEmpty())
+		setText(m_project->title());
+	else if (!m_project->filePath().isEmpty())
+		setText(QFileInfo(m_project->filePath()).completeBaseName());
+	else
+		setText(QObject::tr("Untitled project"));
 }
 
 /**
@@ -204,7 +222,13 @@ void XmlProjectElementCollectionItem::setUpData()
 			//Set the local name and all informations of the element
 			//in the data Qt::UserRole+1, these data will be use for search.
 		ElementsLocation location(embeddedPath(), m_project);
-		DiagramContext context = location.elementInformations();
+			//Read once, for the search words and for the kind
+		const pugi::xml_document document = location.pugiXml();
+		const pugi::xml_node definition = document.document_element();
+		DiagramContext context;
+		context.fromXml(definition.child("elementInformations"),
+				"elementInformation");
+		setKindData(definition);
 		QStringList search_list;
 		for (QString key : context.keys()) {
 			search_list.append(context.value(key).toString());
